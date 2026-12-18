@@ -12,7 +12,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-192.png">
 <link rel="icon" href="icon-192.png">
-<link rel="stylesheet" href="styles.css?v=5.9">
+<link rel="stylesheet" href="styles.css?v=5.9a">
 </head>
 <body>
 
@@ -96,9 +96,6 @@
         <div id="hud" class="hud"></div>
         <pre id="liveLog" class="live-log hidden"></pre>
         <div id="countdown" class="countdown hidden"></div>
-        <!-- v5.9 (Robert 18.12.): Handy quer = nur Video; antippen zeigt diese Leiste, ⋯ öffnet die Sterne -->
-        <div id="querBar" class="quer-bar hidden"><button id="querPlay" class="quer-rund">▶</button><span id="querInfo" class="quer-info"></span><button id="querMehr" class="quer-rund" title="Bewerten">⋯</button></div>
-        <div id="querSterne" class="quer-sterne hidden"></div>
       </div>
       <!-- Shortlist abspielen: Position + Sterne – unter dem Bild (v4.9e), im Vollbild schwebend oben -->
       <div id="reelBar" class="reel-bar hidden">
@@ -149,6 +146,8 @@
     <button data-act="more" class="glass" title="Alle Knöpfe ein-/ausklappen">•••</button>
     <button data-act="play" class="glass big play-big">▶</button>
   </div>
+  <!-- v5.9a (Robert 18.12.): am Handy öffnet ••• im Vollbild dieses Sterne-Menü -->
+  <div id="querSterne" class="quer-sterne hidden"></div>
 
   <!-- Cut-Takt: großes ✂, rechts daneben Stopp -->
   <div id="umBar" class="tausch-bar hidden">
@@ -216,9 +215,9 @@
 </div>
 <div id="toast" class="toast hidden"></div>
 
-<script src="vertrag.js?v=5.9"></script>
-<script src="app.js?v=5.9"></script>
-<script src="slip.js?v=5.9"></script>
-<script src="sequenz.js?v=5.9"></script>
+<script src="vertrag.js?v=5.9a"></script>
+<script src="app.js?v=5.9a"></script>
+<script src="slip.js?v=5.9a"></script>
+<script src="sequenz.js?v=5.9a"></script>
 </body>
 </html>
