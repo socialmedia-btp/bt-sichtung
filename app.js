@@ -9,7 +9,7 @@ const GAP = 2;                 // Lücken ohne Aufnahme werden auf max. 2 s gek�
 const LONGPRESS_MS = 380;
 const FINE_PX_PER_FRAME = 14;  // Lupe: so viele Pixel pro Bild
 const MARK_LONGPRESS_MS = 450; // langes Drücken auf einen Clip = In, nochmal = Out
-const APP_VERSION = 'v5.9e';
+const APP_VERSION = 'v5.9f';
 let PRUEF = new Set(), frZeit = 0; const FREI = new Map();   // FREI: hier gerade freigegeben (Cloudflare-Listen hängen bis ~60 s nach)   // v5.8: Export-IDs der Prüfversionen (Kunden-Freigabe), Zeit der letzten Prüfung
 const VBASE = Date.parse('2000-01-01T00:00:00.000Z') / 1000; // Zeitnullpunkt von Schnittversionen (Uhr zeigt 00:00:00)
 const TRACK_COLORS = ['#4c9aff', '#3dd68c', '#c084fc', '#ff8a4c', '#f472b6', '#22d3ee'];
@@ -470,11 +470,13 @@ async function openProject(id) {
   S.hist = {}; S.state = null; S.ver = null;
   if (await gleichnamigeAusduennen()) await DB.put('state', JSON.parse(JSON.stringify(S.ps)), id);
 
-  // Blob-URLs + Filmstreifen
+  await swVideoPruefung;   // erst wissen, ob der Service Worker Videos ausliefern kann (max. 1,5 s)
+  // Video-URLs + Filmstreifen
   for (const c of S.footClips) {
-    const v = await DB.get('files', id + '/' + c.file);
+    c.dbKey = id + '/' + c.file;
+    const v = await DB.get('files', c.dbKey);
     c.missing = !v;
-    if (v) S.urls.set(c.id, vidUrl(id + '/' + c.file, v));
+    if (v) S.urls.set(c.id, vidUrl(c.dbKey, v));
     const sp = await DB.get('files', id + '/' + c.sprite);
     if (sp) { const img = new Image(); img.onload = requestDraw; img.src = URL.createObjectURL(sp); S.sprites.set(c.id, img); }
   }
@@ -518,7 +520,7 @@ const isVersionView = () => !!S.ver || S.proj.meta.kind === 'version';
 function versionClip(ver) {
   const m = ver.manifest;
   return { id: 'v:' + ver.version_id, track: 'VERSION', name: m.sequenz, file: ver.file, sprite: null, s0: VBASE, s: VBASE,
-    dur: ver.dur, fps: m.fps, original: ver.datei };
+    dur: ver.dur, fps: m.fps, original: ver.datei, dbKey: ver.file };
 }
 async function enterContext(tab, versionId) {
   if (rec || recStarting) { toast('Erst die Sprachnotiz beenden'); return false; }
@@ -565,47 +567,35 @@ async function enterContext(tab, versionId) {
   if (!ver) footAnsichtHerstellen();
   else await videoVorbereiten(S.clips[0]);
 }
-/* v5.9d (Robert 18.12.): Eine frisch geladene Version ruckelte beim ersten Abspielen („Wiedergabe hängt“), weil das Gerät
- * die Datei beim ersten Lesen noch aus dem Speicher holte und das Herunterladen viel Arbeitsspeicher belegt hatte.
- * Deshalb wird eine Version einmal je App-Start komplett durchgelesen und das Video muss abspielbereit sein, bevor man
- * spielen oder scrubben kann – lieber kurz warten als ruckeln. */
+/* v5.9d/e (Robert 18.12.): Eine Version ist erst spielbar, wenn das erste Bild da ist – lieber kurz warten als ruckeln.
+ * Timeout (8 s) gilt nicht als „bereit“: Play geht dann trotzdem, beim nächsten Öffnen wird erneut gewartet. */
 const BEREIT = new Set();
 async function videoVorbereiten(c) {
+  const tok = S.vorbTok = (S.vorbTok || 0) + 1;
   if (!c || c.missing || BEREIT.has(c.file)) { S.vorbereitung = false; return; }
   const t0 = performance.now();
-  S.vorbereitung = true; stopPlay();
-  modal(`<h2>Video wird vorbereitet</h2><div class="progress"><div id="vbBar" style="width:2%"></div></div>
-    <p id="vbTxt" class="hint">Einen Moment – danach läuft es flüssig.</p>`);
-  const zeig = (pz, t) => { const b = $('vbBar'), x = $('vbTxt'); if (b) b.style.width = Math.max(2, Math.round(pz)) + '%'; if (t && x) x.textContent = t; };
+  S.vorbereitung = true; S.vorbSeit = Date.now(); stopPlay();
+  modal(`<h2>Video wird vorbereitet …</h2><div class="progress"><div id="vbBar" style="width:30%"></div></div>
+    <p id="vbTxt" class="hint">Das erste Bild wird geladen.</p>`);
+  let ok = false;
   try {
-    const b = await DB.get('files', c.file);
-    if (b) {
-      const STEP = 8 << 20;
-      for (let o = 0; o < b.size; o += STEP) {
-        await b.slice(o, o + STEP).arrayBuffer();
-        zeig((o + STEP) / b.size * 80, `Video wird gelesen … ${Math.min(100, Math.round((o + STEP) / b.size * 100))} %`);
-      }
-    }
-    zeig(85, 'Abspielen wird vorbereitet …');
     video.preload = 'auto';
-    // abspielbereit = Bild an der Stelle da und genug Daten zum Weiterspielen (iOS lädt ohne Tipp nicht immer vor → max. 8 s)
-    await new Promise((ok) => {
+    ok = await new Promise((fertig) => {
       const bis = performance.now() + 8000;
       const pr = () => {
-        if (video.dataset.cid === c.id && video.readyState >= 3 && !video.seeking) return ok();
-        if (performance.now() > bis) { log('vorbereiten-zeit', { rs: video.readyState }); return ok(); }
+        if (tok !== S.vorbTok) return fertig(false);                       // inzwischen andere Version geöffnet
+        if (video.dataset.cid === c.id && video.readyState >= 2 && !video.seeking) return fertig(true);
+        if (performance.now() > bis) return fertig(false);
         setTimeout(pr, 100);
       };
       pr();
     });
-    zeig(100);
-    BEREIT.add(c.file);
-    log('vorbereitet', { clip: c.id, mb: b ? +(b.size / 1e6).toFixed(1) : 0, ms: Math.round(performance.now() - t0), rs: video.readyState });
+    if (ok) BEREIT.add(c.file);
+    log(ok ? 'vorbereitet' : 'vorbereiten-zeit', { clip: c.id, ms: Math.round(performance.now() - t0), rs: video.readyState, sw: S.urls.get(c.id) && !S.urls.get(c.id).startsWith('blob:') });
   } catch (e) {
     log('vorbereiten-fehler', { msg: String(e && e.message || e) });
   } finally {
-    S.vorbereitung = false;
-    if ($('vbBar')) closeModal();
+    if (tok === S.vorbTok) { S.vorbereitung = false; if ($('vbBar')) closeModal(); }
   }
 }
 /* Footage-Ansicht merken (v4.9s, Robert 13.11.): Wer zwischen Version und Footage wechselt, sieht beim Footage die zuletzt benutzte
@@ -788,8 +778,11 @@ video.addEventListener('error', async () => {
   const cid = video.dataset.cid; if (!cid || !S.proj) return;
   S.retry = S.retry || {}; S.retry[cid] = (S.retry[cid] || 0) + 1;
   if (S.retry[cid] > 2) { log('video-defekt', { cid }); stopPlay(); toast('Clip lässt sich nicht abspielen: ' + cid, 4000); return; }
-  const c = S.byId.get(cid); const b = await DB.get('files', S.proj.id + '/' + c.file);
-  if (!b) return;
+  const c = S.byId.get(cid); if (!c) return;
+  const pid = S.proj.id;
+  let b = null; try { b = await DB.get('files', c.dbKey || (pid + '/' + c.file)); } catch { /* unten */ }
+  if (!S.proj || S.proj.id !== pid || !S.byId.has(cid)) return;   // inzwischen gewechselt
+  if (!b) { log('video-datei-fehlt', { cid }); stopPlay(); toast('Videodatei fehlt auf dem Gerät – Version neu laden', 4000); return; }
   // Rückfall: bei einem Fehler direkt als Blob anbinden (falls die Auslieferung über den Service Worker klemmt)
   const alt = S.urls.get(cid); if (alt && alt.startsWith('blob:')) URL.revokeObjectURL(alt); S.urls.set(cid, URL.createObjectURL(b));
   video.dataset.cid = ''; log('video-recover', { cid }); showFrame(true);
@@ -804,10 +797,46 @@ video.addEventListener('pause', () => {
  * große Videos über eine blob:-Adresse aus IndexedDB schlecht. Deshalb liefert der Service Worker das Video wie ein
  * Webserver aus (fpvideo/<Schlüssel>, mit Range-Anfragen = Teilstücke, wie Safari es für Video erwartet).
  * Ohne aktiven Service Worker (erster Start) bleibt es bei blob:. */
+let SW_VIDEO = false;
+// Nur ein Service Worker, der auf die Frage antwortet, kann fpvideo/ (beim Update kann noch der alte laufen – Astra 18.12.)
+function swVideoFragen() {
+  const ctl = navigator.serviceWorker && navigator.serviceWorker.controller;
+  if (!ctl || typeof MessageChannel === 'undefined') { SW_VIDEO = false; return Promise.resolve(false); }
+  return new Promise((ok) => {
+    const ch = new MessageChannel(), to = setTimeout(() => { SW_VIDEO = false; ok(false); }, 1500);
+    ch.port1.onmessage = (e) => { clearTimeout(to); SW_VIDEO = !!(e.data && e.data.fpvideo >= 1); ok(SW_VIDEO); };
+    try { ctl.postMessage({ frage: 'fpvideo' }, [ch.port2]); } catch { clearTimeout(to); SW_VIDEO = false; ok(false); }
+  });
+}
+const swVideoPruefung = swVideoFragen().then((x) => { log('sw-video', { ok: x }); return x; });
+if (navigator.serviceWorker) navigator.serviceWorker.addEventListener('controllerchange', () => { swVideoFragen(); });
 function vidUrl(key, blob) {
-  if (navigator.serviceWorker && navigator.serviceWorker.controller) return 'fpvideo/' + encodeURIComponent(key);
+  if (SW_VIDEO) return 'fpvideo/' + encodeURIComponent(key);
   return URL.createObjectURL(blob);
 }
+/* Hängender Sprung (Log 18.12.: seeking=true ohne Ende, auch pausiert): nach 2,5 s Quelle neu anbinden, beim zweiten Mal
+ * direkt als blob: – danach Meldung. Das gewünschte Ziel bleibt S.T. */
+S.seekRetten = {};
+async function seekRettung() {
+  const cid = video.dataset.cid, c = cid && S.byId.get(cid); if (!c) return;
+  const n = S.seekRetten[cid] = (S.seekRetten[cid] || 0) + 1;
+  log('seek-rettung', { versuch: n, ...vstate() });
+  S.seekSeit = performance.now();
+  if (n > 2) { if (n === 3) { stopPlay(); toast('Video hängt beim Springen – bitte App schließen und neu öffnen (steht im Log)', 5000); } return; }
+  if (n === 2) {
+    const pid = S.proj && S.proj.id;
+    let b = null; try { b = await DB.get('files', c.dbKey); } catch { /* bleibt */ }
+    if (!b || !S.proj || S.proj.id !== pid || video.dataset.cid !== cid) return;
+    const alt = S.urls.get(cid); if (alt && alt.startsWith('blob:')) URL.revokeObjectURL(alt);
+    S.urls.set(cid, URL.createObjectURL(b));
+  }
+  const lief = S.playing;
+  video.dataset.cid = ''; showFrame(true);
+  if (lief) video.addEventListener('seeked', () => { if (S.playing) video.play().catch(() => {}); }, { once: true });
+}
+setInterval(() => {
+  if (video.seeking && S.seekSeit && performance.now() - S.seekSeit > 2500 && (S.seekFortschritt || 0) < 3) seekRettung();
+}, 500);
 function showFrame(exact) {
   const c = shownClip();
   $('noClip').classList.toggle('hidden', !!c);
@@ -840,8 +869,10 @@ function applySeek() {
   video.currentTime = Math.min((f + 0.5) / c.fps, c.dur - 0.001);
   seekWanted = null;
 }
-video.addEventListener('seeked', () => { S.seekSeit = 0; S.seekHaengtGemeldet = false; if (seekWanted != null && !S.playing) applySeek(); });
-video.addEventListener('seeking', () => { S.seekSeit = performance.now(); });
+video.addEventListener('seeked', () => { S.seekSeit = 0; S.seekHaengtGemeldet = false; if (video.dataset.cid) S.seekRetten[video.dataset.cid] = 0; if (seekWanted != null && !S.playing) applySeek(); });
+video.addEventListener('seeking', () => { S.seekSeit = performance.now(); S.seekFortschritt = 0; });
+// echter Fortschritt der Videozeit (nicht vom Wächter gesetzt) – für die „seeking hängt, Video läuft“-Erkennung
+video.addEventListener('timeupdate', () => { if (video.seeking && !video.paused) S.seekFortschritt = (S.seekFortschritt || 0) + 1; });
 
 function updateNoteTarget() {
   const el = $('noteTarget'); if (!el) return;
@@ -879,6 +910,7 @@ function ersatzHinweis(sh, lang) {
 }
 function setPlayIcons(on) { document.querySelectorAll('[data-act=play]').forEach((b) => { b.textContent = on ? '⏸' : '▶'; }); }
 async function play() {
+  if (S.vorbereitung && Date.now() - (S.vorbSeit || 0) > 15000) { S.vorbereitung = false; log('vorbereiten-sperre-geloest'); }
   if (S.vorbereitung) { toast('Video wird noch vorbereitet …'); return; }
   let c = shownClip();
   if (!c) { const n = nextClipStart(S.T); if (!n) { log('play-ende'); return; } S.T = n.s; showFrame(true); c = shownClip(); if (!c) return; }
@@ -935,7 +967,7 @@ function playTick() {
   if (Math.abs(video.playbackRate - rate) > 0.001) { try { video.playbackRate = rate; video.defaultPlaybackRate = rate; } catch { /* Gerät kann das Tempo nicht */ } }
   // v5.9e (Robert 18.12.: Video läuft, Leiste steht): iOS lässt video.seeking manchmal auf true, obwohl das Video längst
   // weiterläuft. Läuft die Videozeit seit > 0,6 s weiter, gilt der Sprung als erledigt.
-  const sk = video.seeking && !(S.seekSeit && performance.now() - S.seekSeit > 600 && !video.paused && performance.now() - S.lastAdvance < 300);
+  const sk = video.seeking && !(S.seekSeit && performance.now() - S.seekSeit > 600 && !video.paused && (S.seekFortschritt || 0) >= 3);
   if (video.seeking && !sk && !S.seekHaengtGemeldet) { S.seekHaengtGemeldet = true; log('seeking-haengt', vstate()); }
   if (c && !sk && !S.switching) {
     S.T = c.s + video.currentTime;

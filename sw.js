@@ -1,6 +1,6 @@
 // App-Hülle offline verfügbar machen. Footage liegt in IndexedDB, nicht im Cache.
 // Bei jeder App-Änderung VERSION hochzählen, damit Geräte die neue Fassung laden.
-const VERSION = 'framepoint-v59e';
+const VERSION = 'framepoint-v59f';
 const FILES = ['./', 'index.html', 'styles.css', 'app.js', 'vertrag.js', 'slip.js', 'sequenz.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'hero.jpg', 'logo.png'];
 
 self.addEventListener('install', (e) => {
@@ -41,33 +41,60 @@ self.addEventListener('notificationclick', (e) => {
     return c ? c.focus() : self.clients.openWindow('./');
   }));
 });
-// v5.9e: Videos aus IndexedDB wie ein Webserver ausliefern (Range → 206), weil iOS große blob:-Videos beim Springen hängen lässt
+// v5.9e/f: Videos aus IndexedDB wie ein Webserver ausliefern (Range → 206), weil iOS große blob:-Videos beim Springen hängen lässt
+self.addEventListener('message', (e) => { if (e.data && e.data.frage === 'fpvideo' && e.ports[0]) e.ports[0].postMessage({ fpvideo: 1 }); });
 let dbP = null;
-const dbOffen = () => dbP || (dbP = new Promise((ok, nein) => { const r = indexedDB.open('bt-sichtung'); r.onsuccess = () => { const db = r.result; db.onclose = () => { dbP = null; }; db.onversionchange = () => { db.close(); dbP = null; }; ok(db); }; r.onerror = () => { dbP = null; nein(r.error); }; }));
+const frist = (p, ms, was) => Promise.race([p, new Promise((_, nein) => setTimeout(() => nein(new Error(was + ' dauert zu lange')), ms))]);
+function dbOffen() {
+  if (dbP) return dbP;
+  const p = new Promise((ok, nein) => {
+    const r = indexedDB.open('bt-sichtung');
+    r.onupgradeneeded = () => { r.transaction.abort(); };            // die App legt die Datenbank an, nicht der Service Worker
+    r.onblocked = () => nein(new Error('Datenbank blockiert'));
+    r.onerror = () => nein(r.error || new Error('Datenbank nicht offen'));
+    r.onsuccess = () => {
+      const db = r.result;
+      if (!db.objectStoreNames.contains('files')) { db.close(); return nein(new Error('kein Speicher files')); }
+      db.onclose = () => { if (dbP === p) dbP = null; };
+      db.onversionchange = () => { db.close(); if (dbP === p) dbP = null; };
+      ok(db);
+    };
+  });
+  dbP = frist(p, 5000, 'Datenbank öffnen');
+  dbP.catch(() => { dbP = null; });
+  return dbP;
+}
 async function videoBlob(key) {
   const db = await dbOffen();
-  return new Promise((ok, nein) => { const q = db.transaction('files').objectStore('files').get(key); q.onsuccess = () => ok(q.result); q.onerror = () => nein(q.error); });
+  return frist(new Promise((ok, nein) => {
+    const tx = db.transaction('files'), q = tx.objectStore('files').get(key);
+    let wert; q.onsuccess = () => { wert = q.result; };
+    tx.oncomplete = () => ok(wert); tx.onerror = () => nein(tx.error); tx.onabort = () => nein(tx.error || new Error('abgebrochen'));
+  }), 10000, 'Video lesen');
 }
-async function videoAntwort(req, key) {
+async function videoAntwort(req, roh) {
+  const H = { 'Cache-Control': 'no-store', 'Accept-Ranges': 'bytes' };
+  if (req.method !== 'GET' && req.method !== 'HEAD') return new Response(null, { status: 405, headers: H });
   let b;
-  try { b = await videoBlob(key); } catch { dbP = null; b = await videoBlob(key); }
-  if (!b) return new Response('nicht gefunden', { status: 404 });
+  try { const key = decodeURIComponent(roh); try { b = await videoBlob(key); } catch { dbP = null; b = await videoBlob(key); } }
+  catch (e) { return new Response('Video nicht lesbar: ' + (e && e.message), { status: 503, headers: H }); }
+  if (!b) return new Response('nicht gefunden', { status: 404, headers: H });
   const typ = b.type || 'video/mp4', n = b.size;
-  const m = /bytes=(\d*)-(\d*)/.exec(req.headers.get('range') || '');
-  if (!m) return new Response(b, { status: 200, headers: { 'Content-Type': typ, 'Content-Length': String(n), 'Accept-Ranges': 'bytes' } });
+  const voll = () => new Response(req.method === 'HEAD' ? null : b, { status: 200, headers: { ...H, 'Content-Type': typ, 'Content-Length': String(n) } });
+  const rh = req.headers.get('range');
+  if (!rh || req.method === 'HEAD') return voll();
+  const m = /^bytes=(\d*)-(\d*)$/i.exec(rh.trim());
+  if (!m || (m[1] === '' && m[2] === '')) return voll();                 // Mehrfach-/unbekannte Bereiche: ganze Datei
   let a, z;
-  if (m[1] === '') { a = Math.max(0, n - +m[2]); z = n - 1; } else { a = +m[1]; z = m[2] === '' ? n - 1 : Math.min(+m[2], n - 1); }
-  if (a >= n || a > z) return new Response('', { status: 416, headers: { 'Content-Range': `bytes */${n}` } });
-  return new Response(b.slice(a, z + 1, typ), { status: 206, headers: { 'Content-Type': typ, 'Content-Length': String(z - a + 1),
-    'Content-Range': `bytes ${a}-${z}/${n}`, 'Accept-Ranges': 'bytes' } });
+  if (m[1] === '') { a = Math.max(0, n - Number(m[2])); z = n - 1; } else { a = Number(m[1]); z = m[2] === '' ? n - 1 : Math.min(Number(m[2]), n - 1); }
+  if (!Number.isFinite(a) || !Number.isFinite(z) || a >= n || a > z) return new Response(null, { status: 416, headers: { ...H, 'Content-Range': `bytes */${n}`, 'Content-Length': '0' } });
+  return new Response(b.slice(a, z + 1, typ), { status: 206, headers: { ...H, 'Content-Type': typ, 'Content-Length': String(z - a + 1), 'Content-Range': `bytes ${a}-${z}/${n}` } });
 }
 // Netz zuerst (neue Fassung sofort), Cache als Rückfall ohne Netz
 self.addEventListener('fetch', (e) => {
   const u = new URL(e.request.url);
-  if (u.origin === location.origin && u.pathname.includes('/fpvideo/')) {
-    e.respondWith(videoAntwort(e.request, decodeURIComponent(u.pathname.split('/fpvideo/')[1])));
-    return;
-  }
+  const vp = new URL('fpvideo/', self.registration.scope).pathname;
+  if (u.origin === location.origin && u.pathname.startsWith(vp)) { e.respondWith(videoAntwort(e.request, u.pathname.slice(vp.length))); return; }
   // nur die App-Hülle cachen, nie Footage (das liegt schon in IndexedDB)
   if (e.request.method !== 'GET' || u.origin !== location.origin || u.pathname.includes('/projekt/')) return;
   // no-cache: immer beim Server nachfragen (GitHub Pages cacht sonst 10 min) – neue Fassungen kommen sofort an
