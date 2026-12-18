@@ -474,7 +474,7 @@ async function openProject(id) {
   for (const c of S.footClips) {
     const v = await DB.get('files', id + '/' + c.file);
     c.missing = !v;
-    if (v) S.urls.set(c.id, URL.createObjectURL(v));
+    if (v) S.urls.set(c.id, vidUrl(id + '/' + c.file, v));
     const sp = await DB.get('files', id + '/' + c.sprite);
     if (sp) { const img = new Image(); img.onload = requestDraw; img.src = URL.createObjectURL(sp); S.sprites.set(c.id, img); }
   }
@@ -541,7 +541,7 @@ async function enterContext(tab, versionId) {
     for (const x of ver.ctx.selections) if (x.clipId && x.clipId !== 'v:' + ver.version_id) x.clipId = 'v:' + ver.version_id; // v4.0a-Altlast
     S.tracks = [{ id: 'VERSION', label: 'Version', color: TRACK_COLORS[0] }];
     const c = versionClip(ver);
-    if (!S.urls.has(c.id)) { const b = await DB.get('files', c.file); if (b) S.urls.set(c.id, URL.createObjectURL(b)); }
+    if (!S.urls.has(c.id)) { const b = await DB.get('files', c.file); if (b) S.urls.set(c.id, vidUrl(c.file, b)); }
     c.missing = !S.urls.has(c.id);
     S.clips = [c];
     S.vsegs = visibleShots(ver.manifest);
@@ -790,7 +790,8 @@ video.addEventListener('error', async () => {
   if (S.retry[cid] > 2) { log('video-defekt', { cid }); stopPlay(); toast('Clip lässt sich nicht abspielen: ' + cid, 4000); return; }
   const c = S.byId.get(cid); const b = await DB.get('files', S.proj.id + '/' + c.file);
   if (!b) return;
-  URL.revokeObjectURL(S.urls.get(cid)); S.urls.set(cid, URL.createObjectURL(b));
+  // Rückfall: bei einem Fehler direkt als Blob anbinden (falls die Auslieferung über den Service Worker klemmt)
+  const alt = S.urls.get(cid); if (alt && alt.startsWith('blob:')) URL.revokeObjectURL(alt); S.urls.set(cid, URL.createObjectURL(b));
   video.dataset.cid = ''; log('video-recover', { cid }); showFrame(true);
 });
 // Wiedergabe von außen pausiert (z. B. iOS-Unterbrechung) → Zustand angleichen statt „hängen“
@@ -799,6 +800,14 @@ video.addEventListener('pause', () => {
     setTimeout(() => { if (S.playing && video.paused && !S.switching) { log('pause-extern', vstate()); stopPlay(); } }, 400);
   }
 });
+/* v5.9e (Robert 18.12., Log: iPhone bleibt bei jedem Sprung hängen – seeking=true, stalled, Zeit steht): iOS-Safari liest
+ * große Videos über eine blob:-Adresse aus IndexedDB schlecht. Deshalb liefert der Service Worker das Video wie ein
+ * Webserver aus (fpvideo/<Schlüssel>, mit Range-Anfragen = Teilstücke, wie Safari es für Video erwartet).
+ * Ohne aktiven Service Worker (erster Start) bleibt es bei blob:. */
+function vidUrl(key, blob) {
+  if (navigator.serviceWorker && navigator.serviceWorker.controller) return 'fpvideo/' + encodeURIComponent(key);
+  return URL.createObjectURL(blob);
+}
 function showFrame(exact) {
   const c = shownClip();
   $('noClip').classList.toggle('hidden', !!c);
