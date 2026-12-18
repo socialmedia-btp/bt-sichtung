@@ -9,7 +9,7 @@ const GAP = 2;                 // Lücken ohne Aufnahme werden auf max. 2 s gek�
 const LONGPRESS_MS = 380;
 const FINE_PX_PER_FRAME = 14;  // Lupe: so viele Pixel pro Bild
 const MARK_LONGPRESS_MS = 450; // langes Drücken auf einen Clip = In, nochmal = Out
-const APP_VERSION = 'v5.9c';
+const APP_VERSION = 'v5.9d';
 let PRUEF = new Set(), frZeit = 0; const FREI = new Map();   // FREI: hier gerade freigegeben (Cloudflare-Listen hängen bis ~60 s nach)   // v5.8: Export-IDs der Prüfversionen (Kunden-Freigabe), Zeit der letzten Prüfung
 const VBASE = Date.parse('2000-01-01T00:00:00.000Z') / 1000; // Zeitnullpunkt von Schnittversionen (Uhr zeigt 00:00:00)
 const TRACK_COLORS = ['#4c9aff', '#3dd68c', '#c084fc', '#ff8a4c', '#f472b6', '#22d3ee'];
@@ -285,7 +285,8 @@ async function bkLaden({ link, v }) {
     log('version-geladen', { export: v.export_id, mb: +(n / 1e6).toFixed(1) });
     setTimeout(pushFragen, 3500);   // nach dem ersten Laden einmal fragen: Mitteilung bei der nächsten Version
     const base = v.datei.replace(/\.[^.]+$/, '');
-    await importKundenVersion([new File(teile, v.datei, { type: 'video/mp4' }), new File([man], base + '.json', { type: 'application/json' })]);
+    const vfile = new File(teile, v.datei, { type: 'video/mp4' }); teile.length = 0;   // Teilstücke freigeben (Arbeitsspeicher)
+    await importKundenVersion([vfile, new File([man], base + '.json', { type: 'application/json' })]);
   } catch (e) {
     log('version-laden-fehler', { export: v.export_id, msg: String(e && e.message || e) });
     modal(`<h2>Laden nicht möglich</h2><p>${esc(e && e.message || e)}</p><p class="hint">Prüfe die Internetverbindung und versuche es noch einmal.</p>
@@ -532,6 +533,7 @@ async function enterContext(tab, versionId) {
   stopPlay(); endReel(); if (CUT.mode) toggleCutMode(false);
   if (S.state) { S.state.activeTrack = S.activeTrack; S.state.T = S.T; S.state.pps = S.pps; S.hist[ctxKey()] = { U: [...UNDO], R: [...REDO], last: lastSnap }; }
   const ver = tab === 'edit' ? S.ps.versions.find((v) => v.version_id === versionId) : null;
+  S.vorbereitung = !!(ver && !BEREIT.has(ver.file));   // Play gleich sperren, bis videoVorbereiten fertig ist
   S.ps.tab = ver ? 'edit' : 'shortlist';
   if (ver) {
     S.ps.activeVersion = ver.version_id; S.ver = ver; S.state = ver.ctx;
@@ -561,6 +563,50 @@ async function enterContext(tab, versionId) {
   log('kontext', { tab: S.ps.tab, version: ver ? ver.version_id : null });
   resizeCanvas(); showFrame(true); renderSide(); save(); bkRender();
   if (!ver) footAnsichtHerstellen();
+  else await videoVorbereiten(S.clips[0]);
+}
+/* v5.9d (Robert 18.12.): Eine frisch geladene Version ruckelte beim ersten Abspielen („Wiedergabe hängt“), weil das Gerät
+ * die Datei beim ersten Lesen noch aus dem Speicher holte und das Herunterladen viel Arbeitsspeicher belegt hatte.
+ * Deshalb wird eine Version einmal je App-Start komplett durchgelesen und das Video muss abspielbereit sein, bevor man
+ * spielen oder scrubben kann – lieber kurz warten als ruckeln. */
+const BEREIT = new Set();
+async function videoVorbereiten(c) {
+  if (!c || c.missing || BEREIT.has(c.file)) { S.vorbereitung = false; return; }
+  const t0 = performance.now();
+  S.vorbereitung = true; stopPlay();
+  modal(`<h2>Video wird vorbereitet</h2><div class="progress"><div id="vbBar" style="width:2%"></div></div>
+    <p id="vbTxt" class="hint">Einen Moment – danach läuft es flüssig.</p>`);
+  const zeig = (pz, t) => { const b = $('vbBar'), x = $('vbTxt'); if (b) b.style.width = Math.max(2, Math.round(pz)) + '%'; if (t && x) x.textContent = t; };
+  try {
+    const b = await DB.get('files', c.file);
+    if (b) {
+      const STEP = 8 << 20;
+      for (let o = 0; o < b.size; o += STEP) {
+        await b.slice(o, o + STEP).arrayBuffer();
+        zeig((o + STEP) / b.size * 80, `Video wird gelesen … ${Math.min(100, Math.round((o + STEP) / b.size * 100))} %`);
+      }
+    }
+    zeig(85, 'Abspielen wird vorbereitet …');
+    video.preload = 'auto';
+    // abspielbereit = Bild an der Stelle da und genug Daten zum Weiterspielen (iOS lädt ohne Tipp nicht immer vor → max. 8 s)
+    await new Promise((ok) => {
+      const bis = performance.now() + 8000;
+      const pr = () => {
+        if (video.dataset.cid === c.id && video.readyState >= 3 && !video.seeking) return ok();
+        if (performance.now() > bis) { log('vorbereiten-zeit', { rs: video.readyState }); return ok(); }
+        setTimeout(pr, 100);
+      };
+      pr();
+    });
+    zeig(100);
+    BEREIT.add(c.file);
+    log('vorbereitet', { clip: c.id, mb: b ? +(b.size / 1e6).toFixed(1) : 0, ms: Math.round(performance.now() - t0), rs: video.readyState });
+  } catch (e) {
+    log('vorbereiten-fehler', { msg: String(e && e.message || e) });
+  } finally {
+    S.vorbereitung = false;
+    if ($('vbBar')) closeModal();
+  }
 }
 /* Footage-Ansicht merken (v4.9s, Robert 13.11.): Wer zwischen Version und Footage wechselt, sieht beim Footage die zuletzt benutzte
  * Ansicht wieder (Shortlist-Sequenz oder normale Spuren). Ohne gemerkte Wahl: Shortlist, sobald es eine Version gibt.
@@ -823,6 +869,7 @@ function ersatzHinweis(sh, lang) {
 }
 function setPlayIcons(on) { document.querySelectorAll('[data-act=play]').forEach((b) => { b.textContent = on ? '⏸' : '▶'; }); }
 async function play() {
+  if (S.vorbereitung) { toast('Video wird noch vorbereitet …'); return; }
   let c = shownClip();
   if (!c) { const n = nextClipStart(S.T); if (!n) { log('play-ende'); return; } S.T = n.s; showFrame(true); c = shownClip(); if (!c) return; }
   if (c.missing) { toast('Datei fehlt: ' + c.file); log('play-datei-fehlt', { clip: c.id }); return; }
