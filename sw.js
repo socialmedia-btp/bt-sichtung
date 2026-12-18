@@ -47,6 +47,7 @@ let dbP = null;
 const frist = (p, ms, was) => Promise.race([p, new Promise((_, nein) => setTimeout(() => nein(new Error(was + ' dauert zu lange')), ms))]);
 function dbOffen() {
   if (dbP) return dbP;
+  let w = null, abgelaufen = false;
   const p = new Promise((ok, nein) => {
     const r = indexedDB.open('bt-sichtung');
     r.onupgradeneeded = () => { r.transaction.abort(); };            // die App legt die Datenbank an, nicht der Service Worker
@@ -54,15 +55,17 @@ function dbOffen() {
     r.onerror = () => nein(r.error || new Error('Datenbank nicht offen'));
     r.onsuccess = () => {
       const db = r.result;
+      if (abgelaufen) { db.close(); return; }                             // Frist schon vorbei: Verbindung nicht liegen lassen
       if (!db.objectStoreNames.contains('files')) { db.close(); return nein(new Error('kein Speicher files')); }
-      db.onclose = () => { if (dbP === p) dbP = null; };
-      db.onversionchange = () => { db.close(); if (dbP === p) dbP = null; };
+      db.onclose = () => { if (dbP === w) dbP = null; };
+      db.onversionchange = () => { db.close(); if (dbP === w) dbP = null; };
       ok(db);
     };
   });
-  dbP = frist(p, 5000, 'Datenbank öffnen');
-  dbP.catch(() => { dbP = null; });
-  return dbP;
+  w = frist(p, 5000, 'Datenbank öffnen');
+  w.catch(() => { abgelaufen = true; if (dbP === w) dbP = null; });
+  dbP = w;
+  return w;
 }
 async function videoBlob(key) {
   const db = await dbOffen();
@@ -76,7 +79,7 @@ async function videoAntwort(req, roh) {
   const H = { 'Cache-Control': 'no-store', 'Accept-Ranges': 'bytes' };
   if (req.method !== 'GET' && req.method !== 'HEAD') return new Response(null, { status: 405, headers: H });
   let b;
-  try { const key = decodeURIComponent(roh); try { b = await videoBlob(key); } catch { dbP = null; b = await videoBlob(key); } }
+  try { const key = decodeURIComponent(roh); try { b = await videoBlob(key); } catch { b = await videoBlob(key); } }
   catch (e) { return new Response('Video nicht lesbar: ' + (e && e.message), { status: 503, headers: H }); }
   if (!b) return new Response('nicht gefunden', { status: 404, headers: H });
   const typ = b.type || 'video/mp4', n = b.size;
@@ -97,8 +100,12 @@ self.addEventListener('fetch', (e) => {
   if (u.origin === location.origin && u.pathname.startsWith(vp)) { e.respondWith(videoAntwort(e.request, u.pathname.slice(vp.length))); return; }
   // nur die App-Hülle cachen, nie Footage (das liegt schon in IndexedDB)
   if (e.request.method !== 'GET' || u.origin !== location.origin || u.pathname.includes('/projekt/')) return;
-  // no-cache: immer beim Server nachfragen (GitHub Pages cacht sonst 10 min) – neue Fassungen kommen sofort an
+  // no-cache: immer beim Server nachfragen (GitHub Pages cacht sonst 10 min) – neue Fassungen kommen sofort an.
+  // In den Cache nur die App-Hülle (FILES) und nur vollständige 200-Antworten (Astra 18.12.)
+  const rel = u.pathname.slice(new URL('./', self.registration.scope).pathname.length) || './';
+  const shell = FILES.includes(rel) || rel === './';
   e.respondWith(fetch(e.request, { cache: 'no-cache' }).then((r) => {
-    const copy = r.clone(); caches.open(VERSION).then((c) => c.put(e.request, copy)); return r;
+    if (shell && r.ok && r.status === 200 && r.type === 'basic') { const copy = r.clone(); caches.open(VERSION).then((c) => c.put(e.request, copy)).catch(() => {}); }
+    return r;
   }).catch(() => caches.match(e.request, { ignoreSearch: true })));
 });

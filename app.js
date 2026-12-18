@@ -572,6 +572,7 @@ async function enterContext(tab, versionId) {
 const BEREIT = new Set();
 async function videoVorbereiten(c) {
   const tok = S.vorbTok = (S.vorbTok || 0) + 1;
+  if ($('vbBar')) closeModal();                                          // Modal eines abgelösten Vorgangs entfernen
   if (!c || c.missing || BEREIT.has(c.file)) { S.vorbereitung = false; return; }
   const t0 = performance.now();
   S.vorbereitung = true; S.vorbSeit = Date.now(); stopPlay();
@@ -781,7 +782,7 @@ video.addEventListener('error', async () => {
   const c = S.byId.get(cid); if (!c) return;
   const pid = S.proj.id;
   let b = null; try { b = await DB.get('files', c.dbKey || (pid + '/' + c.file)); } catch { /* unten */ }
-  if (!S.proj || S.proj.id !== pid || !S.byId.has(cid)) return;   // inzwischen gewechselt
+  if (!S.proj || S.proj.id !== pid || !S.byId.has(cid) || video.dataset.cid !== cid) return;   // inzwischen gewechselt
   if (!b) { log('video-datei-fehlt', { cid }); stopPlay(); toast('Videodatei fehlt auf dem Gerät – Version neu laden', 4000); return; }
   // Rückfall: bei einem Fehler direkt als Blob anbinden (falls die Auslieferung über den Service Worker klemmt)
   const alt = S.urls.get(cid); if (alt && alt.startsWith('blob:')) URL.revokeObjectURL(alt); S.urls.set(cid, URL.createObjectURL(b));
@@ -797,19 +798,24 @@ video.addEventListener('pause', () => {
  * große Videos über eine blob:-Adresse aus IndexedDB schlecht. Deshalb liefert der Service Worker das Video wie ein
  * Webserver aus (fpvideo/<Schlüssel>, mit Range-Anfragen = Teilstücke, wie Safari es für Video erwartet).
  * Ohne aktiven Service Worker (erster Start) bleibt es bei blob:. */
-let SW_VIDEO = false;
+let SW_VIDEO = false, swGen = 0;
 // Nur ein Service Worker, der auf die Frage antwortet, kann fpvideo/ (beim Update kann noch der alte laufen – Astra 18.12.)
 function swVideoFragen() {
+  const gen = ++swGen; SW_VIDEO = false;
   const ctl = navigator.serviceWorker && navigator.serviceWorker.controller;
-  if (!ctl || typeof MessageChannel === 'undefined') { SW_VIDEO = false; return Promise.resolve(false); }
+  if (!ctl || typeof MessageChannel === 'undefined') return Promise.resolve(false);
   return new Promise((ok) => {
-    const ch = new MessageChannel(), to = setTimeout(() => { SW_VIDEO = false; ok(false); }, 1500);
-    ch.port1.onmessage = (e) => { clearTimeout(to); SW_VIDEO = !!(e.data && e.data.fpvideo >= 1); ok(SW_VIDEO); };
-    try { ctl.postMessage({ frage: 'fpvideo' }, [ch.port2]); } catch { clearTimeout(to); SW_VIDEO = false; ok(false); }
+    const ch = new MessageChannel();
+    const ende = (x) => { clearTimeout(to); ch.port1.onmessage = null; ch.port1.close(); if (gen === swGen && navigator.serviceWorker.controller === ctl) SW_VIDEO = x; ok(gen === swGen && x); };
+    const to = setTimeout(() => ende(false), 1500);
+    ch.port1.onmessage = (e) => ende(!!(e.data && e.data.fpvideo >= 1));
+    try { ctl.postMessage({ frage: 'fpvideo' }, [ch.port2]); } catch { ende(false); }
   });
 }
-const swVideoPruefung = swVideoFragen().then((x) => { log('sw-video', { ok: x }); return x; });
-if (navigator.serviceWorker) navigator.serviceWorker.addEventListener('controllerchange', () => { swVideoFragen(); });
+let swVideoPruefung = swVideoFragen().then((x) => { log('sw-video', { ok: x }); return x; });
+if (navigator.serviceWorker) navigator.serviceWorker.addEventListener('controllerchange', () => {
+  swVideoPruefung = swVideoFragen().then((x) => { log('sw-video', { ok: x, wechsel: true }); return x; });
+});
 function vidUrl(key, blob) {
   if (SW_VIDEO) return 'fpvideo/' + encodeURIComponent(key);
   return URL.createObjectURL(blob);
@@ -818,6 +824,11 @@ function vidUrl(key, blob) {
  * direkt als blob: – danach Meldung. Das gewünschte Ziel bleibt S.T. */
 S.seekRetten = {};
 async function seekRettung() {
+  if (S.rettungLaeuft) return;
+  S.rettungLaeuft = true;
+  try { await seekRettungSchritt(); } finally { S.rettungLaeuft = false; }
+}
+async function seekRettungSchritt() {
   const cid = video.dataset.cid, c = cid && S.byId.get(cid); if (!c) return;
   const n = S.seekRetten[cid] = (S.seekRetten[cid] || 0) + 1;
   log('seek-rettung', { versuch: n, ...vstate() });
@@ -826,7 +837,7 @@ async function seekRettung() {
   if (n === 2) {
     const pid = S.proj && S.proj.id;
     let b = null; try { b = await DB.get('files', c.dbKey); } catch { /* bleibt */ }
-    if (!b || !S.proj || S.proj.id !== pid || video.dataset.cid !== cid) return;
+    if (!b || !S.proj || S.proj.id !== pid || video.dataset.cid !== cid || !video.seeking) return;   // gewechselt oder Hänger vorbei
     const alt = S.urls.get(cid); if (alt && alt.startsWith('blob:')) URL.revokeObjectURL(alt);
     S.urls.set(cid, URL.createObjectURL(b));
   }
@@ -834,8 +845,10 @@ async function seekRettung() {
   video.dataset.cid = ''; showFrame(true);
   if (lief) video.addEventListener('seeked', () => { if (S.playing) video.play().catch(() => {}); }, { once: true });
 }
+// „läuft trotz seeking“ nur bei frischem, echtem Fortschritt der Videozeit (≥ 3 Änderungen, letzte < 0,5 s her)
+const seekLaeuftDoch = () => (S.seekFortschritt || 0) >= 3 && performance.now() - (S.seekFortschrittT || 0) < 500;
 setInterval(() => {
-  if (video.seeking && S.seekSeit && performance.now() - S.seekSeit > 2500 && (S.seekFortschritt || 0) < 3) seekRettung();
+  if (video.seeking && S.seekSeit && performance.now() - S.seekSeit > 2500 && !seekLaeuftDoch()) seekRettung();
 }, 500);
 function showFrame(exact) {
   const c = shownClip();
@@ -870,9 +883,12 @@ function applySeek() {
   seekWanted = null;
 }
 video.addEventListener('seeked', () => { S.seekSeit = 0; S.seekHaengtGemeldet = false; if (video.dataset.cid) S.seekRetten[video.dataset.cid] = 0; if (seekWanted != null && !S.playing) applySeek(); });
-video.addEventListener('seeking', () => { S.seekSeit = performance.now(); S.seekFortschritt = 0; });
+video.addEventListener('seeking', () => { S.seekSeit = performance.now(); S.seekFortschritt = 0; S.seekCT = video.currentTime; });
 // echter Fortschritt der Videozeit (nicht vom Wächter gesetzt) – für die „seeking hängt, Video läuft“-Erkennung
-video.addEventListener('timeupdate', () => { if (video.seeking && !video.paused) S.seekFortschritt = (S.seekFortschritt || 0) + 1; });
+video.addEventListener('timeupdate', () => {
+  if (!video.seeking || video.paused || video.currentTime === S.seekCT) return;
+  S.seekCT = video.currentTime; S.seekFortschritt = (S.seekFortschritt || 0) + 1; S.seekFortschrittT = performance.now();
+});
 
 function updateNoteTarget() {
   const el = $('noteTarget'); if (!el) return;
@@ -967,7 +983,7 @@ function playTick() {
   if (Math.abs(video.playbackRate - rate) > 0.001) { try { video.playbackRate = rate; video.defaultPlaybackRate = rate; } catch { /* Gerät kann das Tempo nicht */ } }
   // v5.9e (Robert 18.12.: Video läuft, Leiste steht): iOS lässt video.seeking manchmal auf true, obwohl das Video längst
   // weiterläuft. Läuft die Videozeit seit > 0,6 s weiter, gilt der Sprung als erledigt.
-  const sk = video.seeking && !(S.seekSeit && performance.now() - S.seekSeit > 600 && !video.paused && (S.seekFortschritt || 0) >= 3);
+  const sk = video.seeking && !(S.seekSeit && performance.now() - S.seekSeit > 600 && !video.paused && seekLaeuftDoch());
   if (video.seeking && !sk && !S.seekHaengtGemeldet) { S.seekHaengtGemeldet = true; log('seeking-haengt', vstate()); }
   if (c && !sk && !S.switching) {
     S.T = c.s + video.currentTime;
