@@ -9,7 +9,7 @@ const GAP = 2;                 // Lücken ohne Aufnahme werden auf max. 2 s gek�
 const LONGPRESS_MS = 380;
 const FINE_PX_PER_FRAME = 14;  // Lupe: so viele Pixel pro Bild
 const MARK_LONGPRESS_MS = 450; // langes Drücken auf einen Clip = In, nochmal = Out
-const APP_VERSION = 'v5.8c';
+const APP_VERSION = 'v5.9';
 let PRUEF = new Set(), frZeit = 0; const FREI = new Map();   // FREI: hier gerade freigegeben (Cloudflare-Listen hängen bis ~60 s nach)   // v5.8: Export-IDs der Prüfversionen (Kunden-Freigabe), Zeit der letzten Prüfung
 const VBASE = Date.parse('2000-01-01T00:00:00.000Z') / 1000; // Zeitnullpunkt von Schnittversionen (Uhr zeigt 00:00:00)
 const TRACK_COLORS = ['#4c9aff', '#3dd68c', '#c084fc', '#ff8a4c', '#f472b6', '#22d3ee'];
@@ -3327,7 +3327,7 @@ let vPress = null;
 // Vollbild (Robert 13.11.): im Bild nach unten wischen = Bedienung unten ausblenden, nach oben = einblenden;
 // links/rechts wischen spult durchs Footage wie die Zeitleiste (auch bei ausgeblendeter Bedienung).
 $('videoWrap').addEventListener('pointerdown', (e) => {
-  if (e.target.closest('button') || (typeof SL !== 'undefined' && SL)) return;
+  if (e.target.closest('button, .quer-sterne, .quer-bar') || (typeof SL !== 'undefined' && SL)) return;
   vPress = { x: e.clientX, y: e.clientY, long: false, art: null, d0: r2d(S.T), war: S.playing };
   try { $('videoWrap').setPointerCapture(e.pointerId); } catch { /* egal */ }
   vPress.timer = setTimeout(() => { if (vPress && !vPress.art) { vPress.long = true; log('knopf', { act: 'video-lang' }); markAtPlayhead(); } }, MARK_LONGPRESS_MS);
@@ -3338,7 +3338,7 @@ $('videoWrap').addEventListener('pointermove', (e) => {
   if (!vPress.art) {
     if (Math.hypot(dx, dy) <= 10) return;
     clearTimeout(vPress.timer);
-    if (!S.fs || vPress.long) { vPress = null; return; }
+    if ((!S.fs && !querAn()) || vPress.long) { vPress = null; return; }
     vPress.art = Math.abs(dx) > Math.abs(dy) ? 'spulen' : 'hochrunter';
     if (vPress.art === 'spulen') stopPlay();
   }
@@ -3349,8 +3349,64 @@ $('videoWrap').addEventListener('pointerup', (e) => {
   const dy = e.clientY - vPress.y;
   if (vPress.art === 'spulen') { showFrame(true); save(); log('video-spulen', {}); }
   else if (vPress.art === 'hochrunter') { if (dy > 40) uiWeg(true); else if (dy < -40) uiWeg(false); }
+  else if (!vPress.long && querAn()) { log('knopf', { act: 'quer-tap' }); querLeiste($('querBar').classList.contains('hidden')); }
   else if (!vPress.long) { log('knopf', { act: 'video-tap' }); ACT.play(); }
   vPress = null;
+});
+/* ---------- Handy quer = Vollbild nur mit Video (v5.9, Robert 18.12.) ----------
+ * Per CSS (@media landscape, max-height 500px), weil iPhone-Safari requestFullscreen für normale Elemente nicht kann.
+ * Antippen blendet eine schmale Leiste ein (Play/Pause, ⋯), ⋯ öffnet die große Sterne-Auswahl. Sie schreibt wie bisher:
+ * Edit → Bewertung des Shots am Abspielzeiger (★ 1–3, ✕ Muss raus), Shortlist abspielen → Stelle, sonst gewählter Bereich. */
+const QUER = matchMedia('(orientation: landscape) and (max-height: 500px)');
+const querAn = () => QUER.matches && !$('editor').classList.contains('hidden');
+let querTimer = null;
+function querLeiste(zeigen) {
+  const b = $('querBar'); clearTimeout(querTimer);
+  b.classList.toggle('hidden', !zeigen);
+  if (!zeigen) return;
+  $('querPlay').textContent = S.playing ? '❚❚' : '▶';
+  const ziel = querZiel(); $('querInfo').textContent = ziel ? ziel.titel : '';
+  querTimer = setTimeout(() => { if (S.playing) b.classList.add('hidden'); }, 3500);
+}
+function querZiel() {
+  if (!S.state) return null;
+  if (S.ver && !reel) {
+    const sg = shotNow(); if (!sg) return null;
+    const b = (S.state.bewertungen || {})[sg.shot.id];
+    return { titel: `Shot ${+sg.shot.nr} · ${shotName(sg.shot)}`, wert: b ? b.wert : 0, rot: true };
+  }
+  const s = (reel && reel.list[reel.i]) || S.curSel;
+  if (!s || s.kind !== 'range') return null;
+  return { titel: reel ? `Stelle ${reel.i + 1} von ${reel.list.length}` : 'Gewählter Bereich', wert: s.stars || 0, rot: false };
+}
+function querSterne(auf) {
+  const box = $('querSterne');
+  box.classList.toggle('hidden', !auf);
+  if (!auf) { querLeiste(true); return; }
+  clearTimeout(querTimer); $('querBar').classList.add('hidden');
+  const z = querZiel();
+  box.innerHTML = z ? `<div class="qs-titel">${esc(z.titel)}</div>
+    <div class="qs-reihe">${[1, 2, 3].map((n) => `<button class="qs-stern${z.wert !== 'rot' && z.wert >= n ? ' on' : ''}" data-q="${n}" aria-label="${n} Stern${n > 1 ? 'e' : ''}">★</button>`).join('')}
+      ${z.rot ? `<button class="qs-rot${z.wert === 'rot' ? ' on' : ''}" data-q="rot">✕ Muss raus</button>` : ''}</div>
+    <button class="qs-zu ghost" data-q="zu">Zurück zum Video</button>`
+    : `<div class="hint">Hier gibt es nichts zu bewerten – erst eine In/Out-Stelle wählen oder „▶★ Shortlist abspielen“.</div>
+    <button class="qs-zu ghost" data-q="zu">Zurück zum Video</button>`;
+  box.querySelectorAll('[data-q]').forEach((x) => x.onclick = (e) => {
+    e.stopPropagation();
+    const q = x.dataset.q;
+    if (q === 'zu') { querSterne(false); return; }
+    if (q === 'rot') rateShot('rot'); else setStars(+q);
+    log('quer-bewertung', { wert: q });
+    querSterne(true);   // neu zeichnen (gleicher Wert nochmal = aufheben)
+    setTimeout(() => { if (!box.classList.contains('hidden')) querSterne(false); }, 700);
+  });
+}
+$('querPlay').onclick = (e) => { e.stopPropagation(); ACT.play(); setTimeout(() => querLeiste(true), 60); };
+$('querMehr').onclick = (e) => { e.stopPropagation(); log('knopf', { act: 'quer-sterne' }); querSterne(true); };
+QUER.addEventListener('change', () => {
+  log('quer', { an: QUER.matches });
+  $('querBar').classList.add('hidden'); $('querSterne').classList.add('hidden');
+  setTimeout(resizeCanvas, 80); setTimeout(resizeCanvas, 400);
 });
 $('videoWrap').addEventListener('pointercancel', () => { if (vPress) clearTimeout(vPress.timer); vPress = null; });
 function uiWeg(weg) {
