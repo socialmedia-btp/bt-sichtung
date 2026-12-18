@@ -9,7 +9,7 @@ const GAP = 2;                 // Lücken ohne Aufnahme werden auf max. 2 s gek�
 const LONGPRESS_MS = 380;
 const FINE_PX_PER_FRAME = 14;  // Lupe: so viele Pixel pro Bild
 const MARK_LONGPRESS_MS = 450; // langes Drücken auf einen Clip = In, nochmal = Out
-const APP_VERSION = 'v5.9d';
+const APP_VERSION = 'v5.9e';
 let PRUEF = new Set(), frZeit = 0; const FREI = new Map();   // FREI: hier gerade freigegeben (Cloudflare-Listen hängen bis ~60 s nach)   // v5.8: Export-IDs der Prüfversionen (Kunden-Freigabe), Zeit der letzten Prüfung
 const VBASE = Date.parse('2000-01-01T00:00:00.000Z') / 1000; // Zeitnullpunkt von Schnittversionen (Uhr zeigt 00:00:00)
 const TRACK_COLORS = ['#4c9aff', '#3dd68c', '#c084fc', '#ff8a4c', '#f472b6', '#22d3ee'];
@@ -831,7 +831,8 @@ function applySeek() {
   video.currentTime = Math.min((f + 0.5) / c.fps, c.dur - 0.001);
   seekWanted = null;
 }
-video.addEventListener('seeked', () => { if (seekWanted != null && !S.playing) applySeek(); });
+video.addEventListener('seeked', () => { S.seekSeit = 0; S.seekHaengtGemeldet = false; if (seekWanted != null && !S.playing) applySeek(); });
+video.addEventListener('seeking', () => { S.seekSeit = performance.now(); });
 
 function updateNoteTarget() {
   const el = $('noteTarget'); if (!el) return;
@@ -923,7 +924,11 @@ function playTick() {
   const c = S.byId.get(video.dataset.cid);
   const rate = tempoAt(S.T) / 100;
   if (Math.abs(video.playbackRate - rate) > 0.001) { try { video.playbackRate = rate; video.defaultPlaybackRate = rate; } catch { /* Gerät kann das Tempo nicht */ } }
-  if (c && !video.seeking && !S.switching) {
+  // v5.9e (Robert 18.12.: Video läuft, Leiste steht): iOS lässt video.seeking manchmal auf true, obwohl das Video längst
+  // weiterläuft. Läuft die Videozeit seit > 0,6 s weiter, gilt der Sprung als erledigt.
+  const sk = video.seeking && !(S.seekSeit && performance.now() - S.seekSeit > 600 && !video.paused && performance.now() - S.lastAdvance < 300);
+  if (video.seeking && !sk && !S.seekHaengtGemeldet) { S.seekHaengtGemeldet = true; log('seeking-haengt', vstate()); }
+  if (c && !sk && !S.switching) {
     S.T = c.s + video.currentTime;
     const want = shownClip(S.T + 0.001);
     const atEnd = video.ended || video.currentTime >= c.dur - 0.03;
