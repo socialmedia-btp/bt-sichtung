@@ -140,33 +140,6 @@ video { width: 100%; height: 100%; object-fit: contain; background: #000; }
 /* ---------- Vollbild: Video füllt alles, Timeline + Knöpfe schweben durchsichtig darüber ---------- */
 .fs-top, .fs-mini { display: none; }
 body.fs #editor > .bar, body.fs .side { display: none; }
-/* v5.9a (Robert 18.12.): Handy quer = automatisch das normale Vollbild; ••• öffnet dort die große Sterne-Auswahl */
-.quer-sterne { display: none; }
-.quer-sterne:not(.hidden) { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; position: fixed; inset: 0; z-index: 9;
-  background: rgba(0,0,0,0.66); padding: 12px calc(16px + var(--safe-r)) calc(12px + var(--safe-b)) calc(16px + var(--safe-l)); }
-.quer-sterne .qs-titel { color: #fff; font-size: 15px; text-align: center; max-width: 90%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.quer-sterne .qs-reihe { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; justify-content: center; }
-.quer-sterne .qs-stern { width: 92px; height: 92px; border-radius: 22px; font-size: 54px; line-height: 1; padding: 0; color: #8a8d93; background: rgba(40,40,46,0.92); }
-.quer-sterne .qs-stern.on { color: #f2c14e; }
-.quer-sterne .qs-rot { height: 92px; padding: 0 18px; border-radius: 22px; font-size: 18px; font-weight: 700; color: #ff453a; background: rgba(40,40,46,0.92); }
-.quer-sterne .qs-rot.on { color: #fff; background: #ff453a; }
-.quer-sterne .qs-unten { display: flex; gap: 12px; }
-.quer-sterne .qs-zu { min-width: 140px; height: 44px; border-radius: 22px; font-size: 16px; }
-.quer-sterne .hint { color: #ddd; text-align: center; max-width: 80%; }
-.quer-sterne .qs-modus { height: 92px; padding: 0 26px; border-radius: 22px; font-size: 20px; font-weight: 700; color: #1a1400; background: #f2c14e; }
-.quer-sterne .qs-modus.aus { color: #fff; background: rgba(40,40,46,0.92); }
-.stern-leiste { display: none; }
-body.fs .stern-leiste:not(.hidden) { display: flex; align-items: center; gap: 8px; position: fixed; z-index: 8; left: 50%; transform: translateX(-50%);
-  top: max(8px, var(--safe-t)); padding: 6px 8px 6px 12px; border-radius: 18px; background: rgba(20,20,24,0.78);
-  -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); max-width: calc(100vw - 150px - var(--safe-l) - var(--safe-r)); }
-body.fs.reel .stern-leiste { display: none; }
-.stern-leiste .sl-titel { color: #ddd; font-size: 12px; min-width: 0; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.stern-leiste button { width: 46px; height: 46px; border-radius: 14px; padding: 0; font-size: 26px; line-height: 1; color: #8a8d93; background: rgba(255,255,255,0.08); flex: none; }
-.stern-leiste button.on { color: #f2c14e; }
-.stern-leiste button.rot { width: auto; padding: 0 10px; font-size: 14px; font-weight: 700; color: #ff453a; }
-.stern-leiste button.rot.on { color: #fff; background: #ff453a; }
-.stern-leiste button.aus { width: 34px; font-size: 16px; color: #ddd; background: none; }
-.stern-leiste button:disabled { opacity: 0.35; }
 body.fs .tc { position: fixed; left: calc(12px + var(--safe-l)); bottom: 236px; z-index: 6; max-width: calc(100vw - 220px);
   background: var(--glass); -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px); border-radius: 12px; padding: 6px 12px;
   justify-content: flex-start; }
@@ -498,3 +471,24 @@ a.pn-rec.gold{background:linear-gradient(180deg,#f7d36a,#d9a521);color:#1c1000;f
 /* v5.8c: Schließen-Kreuz im Final-Fenster */
 .modal-box{position:relative}
 .fin-x{position:absolute;top:10px;right:10px;min-width:40px;font-size:20px;color:var(--muted)}
+
+/* v5.9c (Robert 18.12.) – steht am Ende, damit es die Vollbild-Regeln oben überschreibt: Handy quer = automatisch das Vollbild; ••• klappt die Knopfleiste aus – oben links, so dass sie ganz auf den
+   Bildschirm passt (nicht unter ••• / ▶ und nicht in die Zeitleiste), mit einer Sterne-Reihe für die Szene am Abspielzeiger. */
+.tp-sterne { display: none; }
+@media (orientation: landscape) and (max-height: 500px) {
+  body.fs.fs-open .transport { bottom: auto; top: max(6px, var(--safe-t)); left: calc(66px + var(--safe-l)); transform: none;
+    max-width: calc(100vw - 66px - 250px - var(--safe-l) - var(--safe-r)); max-height: calc(100vh - 226px - max(6px, var(--safe-t)));
+    overflow-y: auto; gap: 3px; padding: 5px; justify-content: flex-start; }
+  body.fs.fs-open .transport button { min-width: 38px; min-height: 38px; padding: 2px 5px; font-size: 15px; border-radius: 10px; }
+  body.fs.fs-open .transport .play { min-width: 50px; min-height: 38px; font-size: 17px; margin: 0 2px; }
+  body.fs.fs-open .transport .rec { min-width: 38px; min-height: 38px; font-size: 17px; margin-left: 0; }
+  body.fs.fs-open .transport .sep { display: none; }
+  body.fs.fs-open.ui-weg .transport { transform: translateY(calc(-100% - 40px)); }
+  body.fs.fs-open .tp-sterne { display: flex; gap: 3px; margin-left: 6px; align-items: center; justify-content: flex-start; }
+  .tp-sterne button.stern { min-width: 46px; font-size: 24px; line-height: 1; color: #8a8d93; }
+  .tp-sterne button.stern.on { color: #f2c14e; }
+  .tp-sterne button.rot { color: #ff453a; font-weight: 700; font-size: 14px; }
+  .tp-sterne button.rot.on { color: #fff; background: #ff453a !important; }
+  .tp-sterne button:disabled { opacity: 0.35; }
+  .tp-sterne .tp-hint { color: #ccc; font-size: 12px; }
+}

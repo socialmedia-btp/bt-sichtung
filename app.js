@@ -9,7 +9,7 @@ const GAP = 2;                 // Lücken ohne Aufnahme werden auf max. 2 s gek�
 const LONGPRESS_MS = 380;
 const FINE_PX_PER_FRAME = 14;  // Lupe: so viele Pixel pro Bild
 const MARK_LONGPRESS_MS = 450; // langes Drücken auf einen Clip = In, nochmal = Out
-const APP_VERSION = 'v5.9b';
+const APP_VERSION = 'v5.9c';
 let PRUEF = new Set(), frZeit = 0; const FREI = new Map();   // FREI: hier gerade freigegeben (Cloudflare-Listen hängen bis ~60 s nach)   // v5.8: Export-IDs der Prüfversionen (Kunden-Freigabe), Zeit der letzten Prüfung
 const VBASE = Date.parse('2000-01-01T00:00:00.000Z') / 1000; // Zeitnullpunkt von Schnittversionen (Uhr zeigt 00:00:00)
 const TRACK_COLORS = ['#4c9aff', '#3dd68c', '#c084fc', '#ff8a4c', '#f472b6', '#22d3ee'];
@@ -3315,7 +3315,7 @@ const ACT = {
   cutrec: () => startCutCountdown(),
   cutnotiz: () => cutKommentar(),
   reel: () => (reel ? endReel(true) : playShortlist()),
-  more: () => (S.fs && HANDY.matches ? querSterne(true) : document.body.classList.toggle('fs-open')),
+  more: () => { document.body.classList.toggle('fs-open'); sternSchluessel = ''; sternZeichnen(); },
 };
 function updateMute() { document.querySelectorAll('[data-act=mute]').forEach((b) => { b.textContent = S.muted ? '🔇' : '🔊'; }); }
 document.querySelectorAll('#reelBar [data-star]').forEach((b) => b.addEventListener('click', () => setStars(+b.dataset.star)));
@@ -3358,14 +3358,13 @@ $('videoWrap').addEventListener('pointerup', (e) => {
  * nicht mehr die Knopfleiste aus (passt nicht auf den Bildschirm), sondern öffnet die große Sterne-Auswahl. Sie schreibt wie bisher:
  * Edit → Bewertung des Shots am Abspielzeiger (★ 1–3, ✕ Muss raus), „▶★“-Abspielen → Stelle, sonst gewählter Bereich. */
 const QUER = matchMedia('(orientation: landscape) and (max-height: 500px)');
-const HANDY = matchMedia('(max-height: 500px), (max-width: 500px)');
 const editorOffen = () => !$('editor').classList.contains('hidden') && !!S.state;
 function querAuto() {
   if (QUER.matches && editorOffen() && !S.fs) { toggleFS(true); S.fsAuto = true; log('quer-vollbild', { an: true }); }
   else if (!QUER.matches && S.fs && S.fsAuto) { toggleFS(false); log('quer-vollbild', { an: false }); }
   if (!S.fs) S.fsAuto = false;
 }
-QUER.addEventListener('change', () => { $('querSterne').classList.add('hidden'); querAuto(); });
+QUER.addEventListener('change', querAuto);
 function querZiel() {
   if (!S.state) return null;
   if (S.ver && !reel) {
@@ -3377,53 +3376,27 @@ function querZiel() {
   if (!s || s.kind !== 'range') return null;
   return { titel: reel ? `Stelle ${reel.i + 1} von ${reel.list.length}` : 'Gewählter Bereich', wert: s.stars || 0, rot: false };
 }
-// ••• am Handy (v5.9b, Robert 18.12.): Menü mit „★★★ Bewerten“ = Sterne-Modus an/aus. Im Modus bleibt oben eine Sterne-Leiste stehen;
-// man spult/spielt ganz normal weiter und bewertet damit jeweils die Szene am Abspielzeiger.
-function querSterne(auf) {
-  const box = $('querSterne');
-  box.classList.toggle('hidden', !auf);
-  if (!auf) return;
-  box.innerHTML = `<div class="qs-reihe"><button class="qs-modus${S.sternModus ? ' aus' : ''}" data-q="modus">${S.sternModus ? 'Sterne-Modus aus' : '★★★ Bewerten'}</button></div>
-    <div class="hint">${S.sternModus ? 'Die Sterne-Leiste oben ist an.' : 'Sterne bleiben oben eingeblendet – spulen und abspielen wie gewohnt, jede Szene direkt bewerten.'}</div>
-    <div class="qs-unten"><button class="qs-zu ghost" data-q="knoepfe">Alle Knöpfe</button><button class="qs-zu primary" data-q="zu">Zurück zum Video</button></div>`;
-  box.querySelectorAll('[data-q]').forEach((x) => x.onclick = (e) => {
-    e.stopPropagation();
-    const q = x.dataset.q;
-    querSterne(false);
-    if (q === 'knoepfe') document.body.classList.toggle('fs-open');
-    if (q === 'modus') sternModus(!S.sternModus);
-  });
-}
-let sternTimer = null, sternSchluessel = '';
-function sternModus(an) {
-  S.sternModus = !!an; sternSchluessel = '';
-  $('sternLeiste').classList.toggle('hidden', !an);
-  clearInterval(sternTimer);
-  if (an) { sternZeichnen(); sternTimer = setInterval(sternZeichnen, 200); }
-  log('stern-modus', { an: !!an });
-}
+// v5.9c (Robert 18.12.): kein Extra-Menü – ••• klappt im Vollbild die Knopfleiste aus, am Handy quer mit Sterne-Reihe. Die Reihe zeigt und
+// schreibt immer die Bewertung der Szene am Abspielzeiger; Spulen, Abspielen, Zeitleiste bleiben normal bedienbar.
+let sternSchluessel = '';
 function sternZeichnen() {
-  if (!S.sternModus) return;
-  if (!S.fs || !S.state) { sternModus(false); return; }
+  const L = $('tpSterne');
+  if (!L || !S.fs || !document.body.classList.contains('fs-open') || !QUER.matches) { sternSchluessel = ''; return; }
   const z = querZiel(), key = z ? `${z.titel}|${z.wert}|${z.rot}` : '-';
   if (key === sternSchluessel) return;
   sternSchluessel = key;
-  const L = $('sternLeiste');
-  L.innerHTML = (z ? '' : '<span class="sl-titel">kein Bereich gewählt</span>')   // Szene steht schon oben links im Bild
-    + [1, 2, 3].map((n) => `<button data-s="${n}" class="${z && z.wert !== 'rot' && z.wert >= n ? 'on' : ''}"${z ? '' : ' disabled'} aria-label="${n} Stern${n > 1 ? 'e' : ''}">★</button>`).join('')
-    + (z && z.rot ? `<button data-s="rot" class="rot${z.wert === 'rot' ? ' on' : ''}">✕ Raus</button>` : '')
-    + `<button data-s="aus" class="aus" title="Sterne-Modus beenden">✕</button>`;
+  L.innerHTML = [1, 2, 3].map((n) => `<button data-s="${n}" class="stern${z && z.wert !== 'rot' && z.wert >= n ? ' on' : ''}"${z ? '' : ' disabled'} aria-label="${n} Stern${n > 1 ? 'e' : ''}">★</button>`).join('')
+    + (z && z.rot ? `<button data-s="rot" class="rot${z.wert === 'rot' ? ' on' : ''}">✕ Muss raus</button>` : '')
+    + (z ? '' : '<span class="tp-hint">erst eine In/Out-Stelle wählen</span>');
   L.querySelectorAll('[data-s]').forEach((b) => b.onclick = (e) => {
     e.stopPropagation();
     const v = b.dataset.s;
-    if (v === 'aus') { sternModus(false); return; }
     if (v === 'rot') rateShot('rot'); else setStars(+v);
-    log('stern-modus-bewertung', { wert: v });
+    log('knopfleiste-bewertung', { wert: v });
     sternSchluessel = ''; sternZeichnen();
   });
 }
-$('querSterne').addEventListener('click', (e) => { if (e.target === $('querSterne')) querSterne(false); });   // daneben tippen = zu
-$('sternLeiste').addEventListener('pointerdown', (e) => e.stopPropagation());
+setInterval(sternZeichnen, 200);
 $('videoWrap').addEventListener('pointercancel', () => { if (vPress) clearTimeout(vPress.timer); vPress = null; });
 function uiWeg(weg) {
   if (weg && !S.fs) return;
@@ -3439,7 +3412,7 @@ $('btnCut').addEventListener('pointerdown', (e) => { e.preventDefault(); cutTap(
 /* ---------- Vollbild ---------- */
 function toggleFS(on = !S.fs) {
   S.fs = on; if (!on) S.fsAuto = false;
-  if (!on && typeof querSterne === 'function') { querSterne(false); sternModus(false); }
+
   S.fsEndeGewollt = !on;
   document.body.classList.toggle('fs', on);
   if (!on) document.body.classList.remove('fs-open', 'ui-weg');
