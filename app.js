@@ -9,7 +9,7 @@ const GAP = 2;                 // Lücken ohne Aufnahme werden auf max. 2 s gek�
 const LONGPRESS_MS = 380;
 const FINE_PX_PER_FRAME = 14;  // Lupe: so viele Pixel pro Bild
 const MARK_LONGPRESS_MS = 450; // langes Drücken auf einen Clip = In, nochmal = Out
-const APP_VERSION = 'v5.9f';
+const APP_VERSION = 'v5.9g';
 let PRUEF = new Set(), frZeit = 0; const FREI = new Map();   // FREI: hier gerade freigegeben (Cloudflare-Listen hängen bis ~60 s nach)   // v5.8: Export-IDs der Prüfversionen (Kunden-Freigabe), Zeit der letzten Prüfung
 const VBASE = Date.parse('2000-01-01T00:00:00.000Z') / 1000; // Zeitnullpunkt von Schnittversionen (Uhr zeigt 00:00:00)
 const TRACK_COLORS = ['#4c9aff', '#3dd68c', '#c084fc', '#ff8a4c', '#f472b6', '#22d3ee'];
@@ -181,14 +181,61 @@ async function bkAlleLinks() {
 async function exportsAufGeraet(pid) {
   for (const p of await DB.all('projects')) {
     if ((await projPid(p)) !== pid) continue;
-    const st = await DB.get('state', p.id);
-    return new Set(((st && st.versions) || []).map((v) => v.export_id));
+    const st = await DB.get('state', p.id), da = new Set(await DB.keys('files'));   // Eintrag ohne Video zählt nicht als geladen
+    return new Set(((st && st.versions) || []).filter((v) => da.has(v.file)).map((v) => v.export_id));
   }
   return new Set();
 }
-// Versionen im Briefkasten, die auf diesem Gerät noch fehlen: [{link, v}]
-async function bkOffen(nurPid) {
-  const out = [];
+/* v5.9g (Robert 23.12.: „wenn Sachen zum Laden ausstehen, soll man die löschen können“): ✕ blendet ein Angebot nur auf diesem
+ * Gerät aus – Briefkasten, OneDrive und andere Personen mit Link bleiben unberührt. Gemerkt je Export (neue Version = neuer
+ * Export, erscheint also normal) bzw. je Footage-Link; ein eigener Schlüssel je Eintrag. Auch gelöschte Projekte/Versionen
+ * werden so gemerkt, sonst stünden sie sofort wieder als „Laden“ da. */
+const WEG = '__weg__';
+const wegId = (x) => (x.v ? x.v.export_id : 'roh:' + x.link.key);
+const wegMerken = (id) => DB.put('state', { zeit: Date.now() }, WEG + id);
+const wegMenge = async () => new Set((await DB.keys('state')).filter((k) => String(k).startsWith(WEG)).map((k) => k.slice(WEG.length)));
+async function angebotEntfernen(x, zurueck, zeile) {
+  if (x.p) return deleteProject(x.p);        // Footage schon teilweise geladen → Projekt samt Teil-Dateien löschen
+  const name = x.v ? x.v.sequenz : x.link.projekt;
+  modal(`<h2>Eintrag entfernen?</h2><p>„${esc(name)}“ verschwindet nur auf diesem Gerät aus der Liste. Bei Blue Tacit und bei anderen mit Link bleibt alles erhalten.</p>
+    <p class="hint">Zurückholen: „Entfernte wieder anzeigen“ unter der Liste.</p>
+    <div class="row"><button id="weNo">Abbrechen</button><span class="grow"></span><button id="weJa" class="primary">Entfernen</button></div>`, (b) => {
+    b.querySelector('#weNo').onclick = zurueck || closeModal;
+    b.querySelector('#weJa').onclick = async () => {
+      try { await wegMerken(wegId(x)); } catch { closeModal(); toast('Entfernen ging nicht – bitte noch einmal versuchen', 4000); return; }
+      log('angebot-entfernt', { id: x.v ? x.v.export_id : 'footage' });
+      // Reste eines früher abgebrochenen Ladens (Dateien ohne Projekteintrag)
+      if (!x.v) {
+        const ids = (await DB.all('projects')).map((p) => p.id + '/');
+        for (const k of await DB.keys('files')) if (String(k).startsWith(x.link.projekt + '|') && !ids.some((i) => k.startsWith(i))) await DB.del('files', k).catch(() => {});
+      }
+      if (zeile) zeile.remove();             // sofort weg, nicht erst nach der Netzabfrage
+      closeModal(); if (zurueck) zurueck(); else showHome();
+    };
+  });
+}
+function wegFenster(liste, zurueck) {
+  const fertig = async (xs) => { for (const x of xs) await DB.del('state', WEG + wegId(x)); log('angebot-wieder-da', { n: xs.length }); closeModal(); if (zurueck) zurueck(); else showHome(); };
+  modal(`<h2>Entfernte Einträge</h2><div class="ver-list">${liste.map((x, i) => `<div class="ver"><div class="info"><div class="name">${x.v ? '📥' : '🎞'} ${esc(x.v ? x.v.sequenz : x.link.projekt)}</div>
+      <div class="meta">${x.v ? esc(x.v.projekt || '') : 'Footage zum Sichten'}</div></div><button data-wieder="${i}">Wieder anzeigen</button></div>`).join('')}</div>
+    <div class="row"><button id="wfNo">Schließen</button><span class="grow"></span>${liste.length > 1 ? '<button id="wfAlle" class="primary">Alle wieder anzeigen</button>' : ''}</div>`, (b) => {
+    b.querySelector('#wfNo').onclick = zurueck || closeModal;
+    b.querySelectorAll('[data-wieder]').forEach((x) => x.onclick = () => fertig([liste[+x.dataset.wieder]]));
+    const a = b.querySelector('#wfAlle'); if (a) a.onclick = () => fertig(liste);
+  });
+}
+const wegKnopf = (n) => (n ? `<button class="ghost weg-knopf" data-weg>↩ Entfernte wieder anzeigen (${n})</button>` : '');
+// Knöpfe der Angebots-Zeilen (Startseite und Versionen-Blatt)
+function angebotKnoepfe(box, liste, roh, weg, zurueck) {
+  box.querySelectorAll('[data-laden]').forEach((b) => b.onclick = () => bkLaden(liste[+b.dataset.laden]));
+  box.querySelectorAll('[data-roh]').forEach((b) => b.onclick = () => bkRohLaden(roh[+b.dataset.roh].link));
+  box.querySelectorAll('[data-ladenweg]').forEach((b) => b.onclick = () => angebotEntfernen(liste[+b.dataset.ladenweg], zurueck, b.closest('.proj')));
+  box.querySelectorAll('[data-rohweg]').forEach((b) => b.onclick = () => angebotEntfernen(roh[+b.dataset.rohweg], zurueck, b.closest('.proj')));
+  const w = box.querySelector('[data-weg]'); if (w) w.onclick = () => wegFenster(weg, zurueck);
+}
+// Versionen im Briefkasten, die auf diesem Gerät noch fehlen: [{link, v, weg}] – entfernte nur mit mitWeg
+async function bkOffen(nurPid, mitWeg) {
+  const out = [], weg = await wegMenge();
   for (const link of await bkAlleLinks()) {
     if (nurPid && link.project_id !== nurPid) continue;
     if (link.abgeschlossen) continue;   // v4.9w: abgeschlossen → keine Versionen mehr anbieten
@@ -196,13 +243,13 @@ async function bkOffen(nurPid) {
     try { r = await (await fetch(`${link.url}/v1/versionen?k=${encodeURIComponent(link.key)}`)).json(); } catch { continue; }
     if (!r || !r.ok) continue;
     const da = await exportsAufGeraet(link.project_id);
-    for (const v of r.versionen || []) if (!da.has(v.export_id)) out.push({ link, v });
+    for (const v of r.versionen || []) if (!da.has(v.export_id)) out.push({ link, v, weg: weg.has(v.export_id) });
   }
-  return out;
+  return mitWeg ? out : out.filter((x) => !x.weg);
 }
 const angebotHtml = ({ v }, i) => `<div class="proj neu"><div class="info"><div class="name">📥 ${esc(v.sequenz)}</div>
   <div class="meta">${v.pruefung ? '🔒 Prüfversion – noch nicht beim Kunden · ' : ''}${esc(v.projekt || '')} · neue Version zum Prüfen · ${durTxt(v.dauer || 0)} · ${(v.bytes / 1e6).toFixed(0)} MB</div></div>
-  <button class="primary" data-laden="${i}">Laden</button></div>`;
+  <button class="primary" data-laden="${i}">Laden</button><button class="ghost danger" data-ladenweg="${i}" title="Aus der Liste entfernen">✕</button></div>`;
 const fertigHtml = (l, i) => `<div class="proj"><div class="info"><div class="name">🏁 ${esc(l.projekt || (l.aufgeraeumt && l.aufgeraeumt.projekt) || 'Projekt')}</div>
   <div class="meta">abgeschlossen · nichts mehr auf diesem Gerät gespeichert${l.aufgeraeumt && l.aufgeraeumt.bytes ? ` (${mbGb(l.aufgeraeumt.bytes)} freigegeben)` : ''}</div></div>
   <button class="primary" data-fin="${i}">Final-Links</button><button class="ghost danger" data-finweg="${i}" title="Eintrag entfernen">✕</button></div>`;
@@ -211,16 +258,17 @@ async function bkAngeboteZeigen() {
   const box = $('bkAngebote'); if (!box) return;
   const lauf = ++angebotLauf;
   const links = await bkAlleLinks().catch(() => []);
-  const [liste, roh] = await Promise.all([bkOffen().catch(() => []), bkRohOffen().catch(() => [])]);
+  const [alle, alleRoh] = await Promise.all([bkOffen(null, true).catch(() => []), bkRohOffen().catch(() => [])]);
+  const liste = alle.filter((x) => !x.weg), roh = alleRoh.filter((x) => !x.weg), weg = [...alleRoh, ...alle].filter((x) => x.weg);
   if (lauf !== angebotLauf || $('home').classList.contains('hidden')) return;
   const fertigListe = [];
   for (const l of links) if (l.abgeschlossen && !(await projAufGeraet(l.project_id))) fertigListe.push(l);
   if (lauf !== angebotLauf) return;
-  box.innerHTML = fertigListe.map(fertigHtml).join('') + roh.map(rohHtml).join('') + liste.map(angebotHtml).join('')
+  box.innerHTML = fertigListe.map(fertigHtml).join('') + roh.map(rohHtml).join('') + liste.map(angebotHtml).join('') + wegKnopf(weg.length)
     // Home-Bildschirm-App ohne Link (z. B. vorher ohne Link hinzugefügt): Link aus der Nachricht einfügen
     + (!links.length && standalone() ? `<div class="proj neu"><div class="info"><div class="name">🔗 Feedback-Link von Blue Tacit</div>
       <div class="meta">Link in der Nachricht lange drücken → „Kopieren“, dann hier tippen</div></div><button class="primary" id="bkPaste">Link einfügen</button></div>` : '');
-  box.querySelectorAll('[data-laden]').forEach((b) => b.onclick = () => bkLaden(liste[+b.dataset.laden]));
+  angebotKnoepfe(box, liste, roh, weg);
   box.querySelectorAll('[data-fin]').forEach((b) => b.onclick = async () => {
     const l = fertigListe[+b.dataset.fin];
     try { const j = await (await fetch(`${l.url}/v1/final?k=${encodeURIComponent(l.key)}`)).json(); if (j.final) return finFenster(j.final, l); } catch { /* offline */ }
@@ -233,7 +281,6 @@ async function bkAngeboteZeigen() {
       m.querySelector('#fwJa').onclick = async () => { await DB.del('state', '__bk__' + l.project_id).catch(() => {}); closeModal(); showHome(); };
     });
   });
-  box.querySelectorAll('[data-roh]').forEach((b) => b.onclick = () => bkRohLaden(roh[+b.dataset.roh].link));
   const pb = $('bkPaste'); if (pb) pb.onclick = bkLinkEinfuegen;
   if (liste.length) log('versionen-angeboten', { n: liste.length });
 }
@@ -302,22 +349,22 @@ async function projAufGeraet(pid) {
   for (const p of await DB.all('projects')) if ((await projPid(p)) === pid) return p;
   return null;
 }
-// Links mit Rohmaterial, deren Projekt auf diesem Gerät fehlt oder unvollständig ist: [{link, p}]
+// Links mit Rohmaterial, deren Projekt auf diesem Gerät fehlt oder unvollständig ist: [{link, p, weg}]
 async function bkRohOffen() {
-  const out = [];
+  const out = [], weg = await wegMenge();
   for (const link of await bkAlleLinks()) {
     let r;
     try { r = await (await fetch(`${link.url}/v1/link?k=${encodeURIComponent(link.key)}`)).json(); } catch { continue; }
     if (r && r.ok && r.abgeschlossen && !link.abgeschlossen) { link.abgeschlossen = { zeit: null }; await DB.put('state', link, '__bk__' + link.project_id).catch(() => {}); }
     if (!r || !r.ok || !r.rohmaterial || link.abgeschlossen) continue;
     const p = await projAufGeraet(link.project_id);
-    if (!p || p.missing) out.push({ link: { ...link, projekt: r.projekt || link.projekt }, p });
+    if (!p || p.missing) out.push({ link: { ...link, projekt: r.projekt || link.projekt }, p, weg: weg.has('roh:' + link.key) });
   }
   return out;
 }
 const rohHtml = ({ link, p }, i) => `<div class="proj neu"><div class="info"><div class="name">🎞 ${esc(link.projekt)}</div>
   <div class="meta">${p ? `Footage unvollständig · ${p.missing} Dateien fehlen noch` : 'Footage zum Sichten · kommt direkt aus OneDrive'}</div></div>
-  <button class="primary" data-roh="${i}">${p ? 'Fortsetzen' : 'Laden'}</button></div>`;
+  <button class="primary" data-roh="${i}">${p ? 'Fortsetzen' : 'Laden'}</button><button class="ghost danger" data-rohweg="${i}" title="${p ? 'Vom Gerät löschen' : 'Aus der Liste entfernen'}">✕</button></div>`;
 // Eine Datei vom Briefkasten holen (3 Versuche), Fortschritt in MB an fortschritt(n)
 async function bkRohDatei(link, name, fortschritt) {
   let fehler;
@@ -398,6 +445,8 @@ async function importFiles(fileList, dirHandle, opt = {}) {
   const byName = new Map(files.map((f) => [f.name, f]));
   const needed = meta.clips.flatMap((c) => [c.file, c.sprite]);
   const have = new Set(await DB.keys('files'));
+  // Laden aus OneDrive: Projekt gleich anlegen – wird die App mittendrin beendet, gibt es trotzdem „Fortsetzen“ und ✕ (v5.9g)
+  if (opt.fern && !same) await DB.put('projects', { id, project_id: pid, meta, bytes: 0, missing: needed.length, opened: Date.now() });
   modal(`<h2>Importiere ${esc(meta.name)}</h2><div class="progress"><div id="impBar"></div></div><p id="impTxt" class="hint"></p>`);
   let done = 0, bytes = 0, abbruch = null;
   DB.gross++;
@@ -429,15 +478,23 @@ async function importFiles(fileList, dirHandle, opt = {}) {
 }
 
 async function deleteProject(p) {
-  modal(`<h2>Projekt löschen?</h2><p>„${esc(p.meta.name)}“ und deine Auswahl werden von diesem Gerät entfernt. Exportiere die Auswahl vorher, falls du sie noch brauchst.</p>
+  const st = await DB.get('state', p.id).catch(() => null), link = await bkLink(await projPid(p));
+  const n = st ? contexts(st).reduce((a, c) => a + ((c && c.selections) || []).length, 0) : 0, nv = ((st && st.versions) || []).length;
+  modal(`<h2>Projekt löschen?</h2><p>„${esc(p.meta.name)}“ wird von diesem Gerät entfernt, mit allen Videos${nv ? `, ${nv} Version${nv > 1 ? 'en' : ''}` : ''}${n ? ` und <b>${n} Markierung${n > 1 ? 'en' : ''}/Kommentar${n > 1 ? 'en' : ''}</b>. Vorher senden oder speichern, falls du sie noch brauchst` : ''}.</p>
+    ${link ? '<p class="hint">Die Videos bleiben bei Blue Tacit erhalten. Neu laden: Startseite → „Entfernte wieder anzeigen“.</p>' : ''}
     <div class="row"><button id="mNo">Abbrechen</button><button id="mYes" class="primary">Löschen</button></div>`, (b) => {
     b.querySelector('#mNo').onclick = closeModal;
     b.querySelector('#mYes').onclick = async () => {
-      const keys = (await DB.keys('files')).filter((k) => k.startsWith(p.id + '/'));
-      for (const k of keys) await DB.del('files', k);
-      const st = await DB.get('state', p.id);
-      if (st) for (const ctx of contexts(st)) for (const s of ctx.selections) for (const n of s.notes || []) await DB.del('notes', n.id);
-      await DB.del('state', p.id); await DB.del('projects', p.id);
+      b.querySelector('#mYes').disabled = true;
+      // merken, damit nichts davon gleich wieder als „Laden“ erscheint
+      try {
+        for (const v of (st && st.versions) || []) if (v.export_id) await wegMerken(v.export_id);
+        if (link) await wegMerken('roh:' + link.key);
+      } catch { closeModal(); toast('Löschen ging nicht – bitte noch einmal versuchen', 4000); return; }
+      // war es zuletzt geöffnet, würde showHome seinen Stand sonst wieder zurückschreiben
+      if (S.proj && S.proj.id === p.id) { clearTimeout(saveTimer); pendingWrite = null; S.proj = null; S.ps = null; S.state = null; S.ver = null; }
+      await geraetLeeren(p);
+      log('projekt-geloescht', { name: p.meta.name, versionen: nv });
       closeModal(); showHome();
     };
   });
@@ -3706,10 +3763,11 @@ function versionSheet() {
     b.querySelectorAll('[data-del]').forEach((x) => x.onclick = () => deleteVersion(S.ps.versions.find((v) => v.version_id === x.dataset.del)));
   });
   // neue Versionen aus dem Briefkasten (Framepoint-Link dieses Projekts) gleich hier anbieten
-  projPid(S.proj).then((pid) => bkOffen(pid)).then((liste) => {
-    const box = $('verLaden'); if (!box || !liste.length) return;
-    box.innerHTML = liste.map(angebotHtml).join('');
-    box.querySelectorAll('[data-laden]').forEach((x) => x.onclick = () => bkLaden(liste[+x.dataset.laden]));
+  projPid(S.proj).then((pid) => bkOffen(pid, true)).then((alle) => {
+    const box = $('verLaden'); if (!box || !alle.length) return;
+    const liste = alle.filter((x) => !x.weg), weg = alle.filter((x) => x.weg);
+    box.innerHTML = liste.map(angebotHtml).join('') + wegKnopf(weg.length);
+    angebotKnoepfe(box, liste, [], weg, versionSheet);
   }).catch(() => {});
 }
 function importError(msg, data) {
@@ -3825,6 +3883,7 @@ function deleteVersion(v) {
     <div class="row"><button id="mNo">Abbrechen</button><button id="mYes" class="primary">Entfernen</button></div>`, (b) => {
     b.querySelector('#mNo').onclick = versionSheet;
     b.querySelector('#mYes').onclick = async () => {
+      if (v.export_id) await wegMerken(v.export_id).catch(() => {});   // nicht gleich wieder als „Laden“ anbieten (v5.9g)
       if (S.ver === v) {
         // vorher in einen Kontext wechseln, der bleibt (F13): andere Version, sonst Footage, sonst gar keiner
         const rest = S.ps.versions.filter((x) => x !== v);

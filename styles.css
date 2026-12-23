@@ -64,6 +64,8 @@ input[type=text], textarea { font: inherit; color: var(--text); background: var(
 .proj-list { display: flex; flex-direction: column; gap: 10px; margin-bottom: 14px; }
 .proj { display: flex; align-items: center; gap: 12px; background: var(--panel); border-radius: 16px; padding: 14px 16px; }
 .proj .info { flex: 1; min-width: 0; }
+.proj .danger, .ver .danger { min-width: 44px; min-height: 44px; margin-left: 4px; }
+.weg-knopf { align-self: center; color: var(--muted); min-height: 44px; }
 .proj .name { font-weight: 600; font-size: 16px; }
 .proj .meta { color: var(--muted); font-size: 13px; }
 .home-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
