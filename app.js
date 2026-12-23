@@ -486,14 +486,15 @@ async function deleteProject(p) {
     b.querySelector('#mNo').onclick = closeModal;
     b.querySelector('#mYes').onclick = async () => {
       b.querySelector('#mYes').disabled = true;
-      // merken, damit nichts davon gleich wieder als „Laden“ erscheint
-      try {
-        for (const v of (st && st.versions) || []) if (v.export_id) await wegMerken(v.export_id);
-        if (link) await wegMerken('roh:' + link.key);
-      } catch { closeModal(); toast('Löschen ging nicht – bitte noch einmal versuchen', 4000); return; }
       // war es zuletzt geöffnet, würde showHome seinen Stand sonst wieder zurückschreiben
       if (S.proj && S.proj.id === p.id) { clearTimeout(saveTimer); pendingWrite = null; S.proj = null; S.ps = null; S.state = null; S.ver = null; }
       await geraetLeeren(p);
+      // danach merken, damit nichts davon gleich wieder als „Laden“ erscheint – erst nach dem Freigeben: bei vollem Speicher
+      // ginge das Merken nicht und darf das Löschen nicht verhindern (Astra 23.12.)
+      try {
+        for (const v of (st && st.versions) || []) if (v.export_id) await wegMerken(v.export_id);
+        if (link) await wegMerken('roh:' + link.key);
+      } catch { toast('Gelöscht – kann aber noch einmal unter „Laden“ erscheinen', 4000); }
       log('projekt-geloescht', { name: p.meta.name, versionen: nv });
       closeModal(); showHome();
     };
@@ -3883,7 +3884,6 @@ function deleteVersion(v) {
     <div class="row"><button id="mNo">Abbrechen</button><button id="mYes" class="primary">Entfernen</button></div>`, (b) => {
     b.querySelector('#mNo').onclick = versionSheet;
     b.querySelector('#mYes').onclick = async () => {
-      if (v.export_id) await wegMerken(v.export_id).catch(() => {});   // nicht gleich wieder als „Laden“ anbieten (v5.9g)
       if (S.ver === v) {
         // vorher in einen Kontext wechseln, der bleibt (F13): andere Version, sonst Footage, sonst gar keiner
         const rest = S.ps.versions.filter((x) => x !== v);
@@ -3892,6 +3892,7 @@ function deleteVersion(v) {
         else { stopAlles(); stopPlay(); S.state = null; S.ver = null; S.ps.activeVersion = null; }
       }
       await DB.del('files', v.file).catch(() => {});
+      if (v.export_id) await wegMerken(v.export_id).catch(() => {});   // nicht gleich wieder als „Laden“ anbieten (v5.9g)
       for (const s of v.ctx.selections) for (const n of s.notes || []) await DB.del('notes', n.id).catch(() => {});
       S.urls.delete('v:' + v.version_id); delete S.hist[v.version_id];
       S.ps.versions = S.ps.versions.filter((x) => x !== v);
