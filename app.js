@@ -195,13 +195,16 @@ const wegId = (x) => (x.v ? x.v.export_id : 'roh:' + x.link.key);
 const wegMerken = (id) => DB.put('state', { zeit: Date.now() }, WEG + id);
 const wegMenge = async () => new Set((await DB.keys('state')).filter((k) => String(k).startsWith(WEG)).map((k) => k.slice(WEG.length)));
 async function angebotEntfernen(x, zurueck, zeile) {
-  if (x.p) return deleteProject(x.p);        // Footage schon teilweise geladen → Projekt samt Teil-Dateien löschen
+  const pst = x.p && await DB.get('state', x.p.id), nv = ((pst && pst.versions) || []).length;
+  if (x.teil && !nv) return deleteProject(x.p);   // Footage schon teilweise geladen → Projekt samt Teil-Dateien löschen
   const name = x.v ? x.v.sequenz : x.link.projekt;
   modal(`<h2>Eintrag entfernen?</h2><p>„${esc(name)}“ verschwindet nur auf diesem Gerät aus der Liste. Bei Blue Tacit und bei anderen mit Link bleibt alles erhalten.</p>
+    ${x.teil ? '<p>Das schon geladene Footage wird vom Gerät gelöscht. Deine <b>Versionen, Kommentare und Markierungen bleiben</b>.</p>' : ''}
     <p class="hint">Zurückholen: „Entfernte wieder anzeigen“ unter der Liste.</p>
     <div class="row"><button id="weNo">Abbrechen</button><span class="grow"></span><button id="weJa" class="primary">Entfernen</button></div>`, (b) => {
     b.querySelector('#weNo').onclick = zurueck || closeModal;
     b.querySelector('#weJa').onclick = async () => {
+      if (x.p) await footageLoeschen(x.p);   // zuerst, damit das Merken auch bei vollem Speicher geht
       try { await wegMerken(wegId(x)); } catch { closeModal(); toast('Entfernen ging nicht – bitte noch einmal versuchen', 4000); return; }
       log('angebot-entfernt', { id: x.v ? x.v.export_id : 'footage' });
       // Reste eines früher abgebrochenen Ladens (Dateien ohne Projekteintrag)
@@ -213,6 +216,18 @@ async function angebotEntfernen(x, zurueck, zeile) {
       closeModal(); if (zurueck) zurueck(); else showHome();
     };
   });
+}
+// Nur das Footage eines Projekts vom Gerät nehmen; Versionen (…/versionen/…) und der ganze Stand bleiben
+async function footageLoeschen(p) {
+  let frei = 0;
+  for (const k of await DB.keys('files')) if (String(k).startsWith(p.id + '/') && !k.startsWith(p.id + '/versionen/')) {
+    const b = await DB.get('files', k).catch(() => null); frei += (b && b.size) || 0;
+    await DB.del('files', k).catch(() => {});
+  }
+  if (nurVersionen(p)) return;
+  await flushSave();
+  if (S.proj && S.proj.id === p.id) { S.proj = null; S.ps = null; S.state = null; S.ver = null; }   // Stand ist gesichert; beim Öffnen frisch laden
+  await DB.put('projects', { ...p, bytes: Math.max(0, (p.bytes || 0) - frei), missing: 0, meta: { ...p.meta, project_id: p.project_id || p.meta.project_id, kind: 'kunde', tracks: [], clips: [] } });
 }
 function wegFenster(liste, zurueck) {
   const fertig = async (xs) => { for (const x of xs) await DB.del('state', WEG + wegId(x)); log('angebot-wieder-da', { n: xs.length }); closeModal(); if (zurueck) zurueck(); else showHome(); };
@@ -349,7 +364,9 @@ async function projAufGeraet(pid) {
   for (const p of await DB.all('projects')) if ((await projPid(p)) === pid) return p;
   return null;
 }
-// Links mit Rohmaterial, deren Projekt auf diesem Gerät fehlt oder unvollständig ist: [{link, p, weg}]
+// Projekt ohne Footage, angelegt beim Laden einer Version → das Footage steht weiter aus (Robert 23.12.)
+const nurVersionen = (p) => p.meta.kind === 'kunde';
+// Links mit Rohmaterial, deren Footage auf diesem Gerät fehlt oder unvollständig ist: [{link, p, teil, weg}] (teil = angefangen)
 async function bkRohOffen() {
   const out = [], weg = await wegMenge();
   for (const link of await bkAlleLinks()) {
@@ -358,13 +375,13 @@ async function bkRohOffen() {
     if (r && r.ok && r.abgeschlossen && !link.abgeschlossen) { link.abgeschlossen = { zeit: null }; await DB.put('state', link, '__bk__' + link.project_id).catch(() => {}); }
     if (!r || !r.ok || !r.rohmaterial || link.abgeschlossen) continue;
     const p = await projAufGeraet(link.project_id);
-    if (!p || p.missing) out.push({ link: { ...link, projekt: r.projekt || link.projekt }, p, weg: weg.has('roh:' + link.key) });
+    if (!p || p.missing || nurVersionen(p)) out.push({ teil: !!p && !nurVersionen(p), link: { ...link, projekt: r.projekt || link.projekt }, p, weg: weg.has('roh:' + link.key) });
   }
   return out;
 }
-const rohHtml = ({ link, p }, i) => `<div class="proj neu"><div class="info"><div class="name">🎞 ${esc(link.projekt)}</div>
-  <div class="meta">${p ? `Footage unvollständig · ${p.missing} Dateien fehlen noch` : 'Footage zum Sichten · kommt direkt aus OneDrive'}</div></div>
-  <button class="primary" data-roh="${i}">${p ? 'Fortsetzen' : 'Laden'}</button><button class="ghost danger" data-rohweg="${i}" title="${p ? 'Vom Gerät löschen' : 'Aus der Liste entfernen'}">✕</button></div>`;
+const rohHtml = ({ link, p, teil }, i) => `<div class="proj neu"><div class="info"><div class="name">🎞 ${esc(link.projekt)}</div>
+  <div class="meta">${teil ? `Footage unvollständig · ${p.missing} Dateien fehlen noch` : 'Footage zum Sichten · kommt direkt aus OneDrive'}</div></div>
+  <button class="primary" data-roh="${i}">${teil ? 'Fortsetzen' : 'Laden'}</button><button class="ghost danger" data-rohweg="${i}" title="${teil ? 'Vom Gerät löschen' : 'Aus der Liste entfernen'}">✕</button></div>`;
 // Eine Datei vom Briefkasten holen (3 Versuche), Fortschritt in MB an fortschritt(n)
 async function bkRohDatei(link, name, fortschritt) {
   let fehler;
@@ -493,7 +510,7 @@ async function deleteProject(p) {
       // ginge das Merken nicht und darf das Löschen nicht verhindern (Astra 23.12.)
       try {
         for (const v of (st && st.versions) || []) if (v.export_id) await wegMerken(v.export_id);
-        if (link) await wegMerken('roh:' + link.key);
+        if (link && !nurVersionen(p)) await wegMerken('roh:' + link.key);   // nie geladenes Footage bleibt als „Laden“ stehen
       } catch { toast('Gelöscht – kann aber noch einmal unter „Laden“ erscheinen', 4000); }
       log('projekt-geloescht', { name: p.meta.name, versionen: nv });
       closeModal(); showHome();
@@ -4004,7 +4021,7 @@ async function bkSetup(key, url) {
   log('bk-eingerichtet', { projekt: r.projekt, name: r.name, rohmaterial: !!r.rohmaterial, abgeschlossen: !!r.abgeschlossen });
   if (r.abgeschlossen) { toast(`🏁 „${r.projekt}“ ist abgeschlossen – die Final-Links findest du auf der Startseite`, 5000); bkAngeboteZeigen(); return; }
   const vorhanden = r.rohmaterial ? await projAufGeraet(r.project_id) : null;
-  if (r.rohmaterial && (!vorhanden || vorhanden.missing)) {
+  if (r.rohmaterial && (!vorhanden || vorhanden.missing || nurVersionen(vorhanden))) {
     const link = { key, url, name: r.name, projekt: r.projekt, project_id: r.project_id };
     modal(`<h2>Footage bereit</h2><p><b>${esc(r.projekt)}</b> liegt zum Sichten bereit. Tippe auf <b>„Laden“</b> – das Footage kommt direkt in Framepoint, ohne Dateiauswahl.</p>
       <p class="hint">Bitte die App offen lassen und das Gerät am WLAN lassen. Bricht es ab, setzt „Fortsetzen“ auf der Startseite dort fort.</p>
@@ -4388,6 +4405,7 @@ async function geraetLeeren(proj) {
   const st = await DB.get('state', proj.id).catch(() => null);
   for (const id of notizIds(st)) await DB.del('notes', id).catch(() => {});
   await DB.del('state', proj.id).catch(() => {}); await DB.del('projects', proj.id).catch(() => {});
+  try { if ((JSON.parse(localStorage.getItem('fp-notfall') || 'null') || {}).pid === proj.id) localStorage.removeItem('fp-notfall'); } catch { /* egal */ }   // sonst käme der alte Stand beim nächsten Laden zurück
   if (S.urls) { for (const u of S.urls.values()) { try { URL.revokeObjectURL(u); } catch { /* egal */ } } S.urls.clear(); }
 }
 $('btnFinal').onclick = () => finFenster();
