@@ -204,8 +204,9 @@ async function angebotEntfernen(x, zurueck, zeile) {
     <div class="row"><button id="weNo">Abbrechen</button><span class="grow"></span><button id="weJa" class="primary">Entfernen</button></div>`, (b) => {
     b.querySelector('#weNo').onclick = zurueck || closeModal;
     b.querySelector('#weJa').onclick = async () => {
-      if (x.p) await footageLoeschen(x.p);   // zuerst, damit das Merken auch bei vollem Speicher geht
-      try { await wegMerken(wegId(x)); } catch { closeModal(); toast('Entfernen ging nicht – bitte noch einmal versuchen', 4000); return; }
+      b.querySelector('#weJa').disabled = true;
+      // Footage zuerst löschen, damit das Merken auch bei vollem Speicher geht
+      try { if (x.p) await footageLoeschen(x.p); await wegMerken(wegId(x)); } catch { closeModal(); toast('Entfernen ging nicht – bitte noch einmal versuchen', 4000); return; }
       log('angebot-entfernt', { id: x.v ? x.v.export_id : 'footage' });
       // Reste eines früher abgebrochenen Ladens (Dateien ohne Projekteintrag)
       if (!x.v) {
@@ -225,9 +226,12 @@ async function footageLoeschen(p) {
     await DB.del('files', k).catch(() => {});
   }
   if (nurVersionen(p)) return;
-  await flushSave();
-  if (S.proj && S.proj.id === p.id) { S.proj = null; S.ps = null; S.state = null; S.ver = null; }   // Stand ist gesichert; beim Öffnen frisch laden
+  // War das Projekt zuletzt offen: Stand ausdrücklich sichern – save() schluckt Fehler (z. B. Speicher voll). Misslingt es,
+  // bleibt er im Arbeitsspeicher und der Aufrufer meldet es (Astra 23.12.)
+  const offen = S.proj && S.proj.id === p.id && S.ps;
+  if (offen && !S.noSave) { clearTimeout(saveTimer); pendingWrite = null; await DB.put('state', JSON.parse(JSON.stringify(S.ps)), p.id); }
   await DB.put('projects', { ...p, bytes: Math.max(0, (p.bytes || 0) - frei), missing: 0, meta: { ...p.meta, project_id: p.project_id || p.meta.project_id, kind: 'kunde', tracks: [], clips: [] } });
+  if (offen) { S.proj = null; S.ps = null; S.state = null; S.ver = null; }   // beim Öffnen frisch laden
 }
 function wegFenster(liste, zurueck) {
   const fertig = async (xs) => { for (const x of xs) await DB.del('state', WEG + wegId(x)); log('angebot-wieder-da', { n: xs.length }); closeModal(); if (zurueck) zurueck(); else showHome(); };
