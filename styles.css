@@ -68,6 +68,7 @@ input[type=text], textarea { font: inherit; color: var(--text); background: var(
 .weg-knopf { align-self: center; color: var(--muted); min-height: 44px; }
 .proj .name { font-weight: 600; font-size: 16px; }
 .proj .meta { color: var(--muted); font-size: 13px; }
+.wann { font-size: 14px; font-weight: 500; margin: 2px 0; font-variant-numeric: tabular-nums; }
 .home-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .import-btn { display: block; text-align: center; background: var(--panel); border: 1px dashed #3a3a3e;
   border-radius: 16px; padding: 18px; cursor: pointer; font-weight: 600; }
@@ -493,4 +494,37 @@ a.pn-rec.gold{background:linear-gradient(180deg,#f7d36a,#d9a521);color:#1c1000;f
   .tp-sterne button.rot.on { color: #fff; background: #ff453a !important; }
   .tp-sterne button:disabled { opacity: 0.35; }
   .tp-sterne .tp-hint { color: #ccc; font-size: 12px; }
+}
+
+/* v5.10 (Robert 25.12.): Voice-over – roter Punkt, nur in Schnittversionen */
+.vo-punkt { display: inline-block; width: 20px; height: 20px; border-radius: 50%; background: #ff453a; vertical-align: middle; }
+.vo-btn { display: none; }
+body.ist-version .vo-btn { display: inline-flex; align-items: center; justify-content: center; }
+.transport .vo-btn { min-width: 64px; min-height: 58px; }
+.fs-mini .vo-btn .vo-punkt { width: 28px; height: 28px; }
+.vo-knoepfe .vo-punkt { width: 12px; height: 12px; }
+body.vo-an .vo-btn .vo-punkt { border-radius: 4px; }
+body.vo-live .video-wrap { box-shadow: inset 0 0 0 4px #ff453a; }
+body.vo-live .video-wrap::after { content: ''; position: absolute; inset: 0; border: 4px solid #ff453a; pointer-events: none; z-index: 3; }
+.vo-bar { display: none; position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 8; align-items: center; gap: 12px; padding: 8px 10px 8px 16px;
+  border-radius: 30px; background: rgba(20,20,22,0.88); color: #fff; font-size: 16px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+body.vo-an .vo-bar { display: flex; }
+.vo-bar .vo-punkt { width: 14px; height: 14px; opacity: .35; }
+body.vo-live .vo-bar .vo-punkt { opacity: 1; }
+.vo-bar button { min-height: 44px; border-radius: 22px; padding: 0 16px; }
+.vo-bar button.on { color: #5ed6a0; }
+.vo-bar .vo-stopp { background: #ff453a; color: #fff; font-weight: 700; }
+body.fs .vo-bar { position: fixed; bottom: auto; top: max(14px, var(--safe-t)); }
+@media (max-width: 900px), (orientation: portrait) { .transport .vo-btn { min-width: 46px; min-height: 42px; } }
+@media (orientation: landscape) and (max-height: 500px) { body.fs.fs-open .transport .vo-btn { min-width: 38px; min-height: 38px; } }
+/* Aufnahmeleiste links neben dem Hochkant-Reel statt darüber; iPad: alle Knöpfe in einer Zeile */
+.vo-bar { left: 14px; bottom: 14px; transform: none; display: none; flex-wrap: wrap; width: 176px; gap: 8px; padding: 12px; border-radius: 18px; }
+.vo-bar button { width: 100%; }
+body.fs .vo-bar { left: calc(10px + var(--safe-l)); top: calc(70px + max(10px, var(--safe-t))); }
+@media (min-width: 820px) and (max-width: 1300px) and (min-height: 501px) {
+  body.ist-version:not(.fs) .transport { gap: 4px; flex-wrap: nowrap; padding-left: 4px; padding-right: 4px; }
+  body.ist-version:not(.fs) .transport button { min-width: 44px; padding: 6px 7px; }
+  body.ist-version:not(.fs) .transport .play { min-width: 76px; margin: 0 4px; }
+  body.ist-version:not(.fs) .transport .rec, body.ist-version:not(.fs) .transport .vo-btn { min-width: 56px; min-height: 58px; margin-left: 4px; }
+  body.ist-version:not(.fs) .transport .sep { display: none; }
 }

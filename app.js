@@ -9,7 +9,7 @@ const GAP = 2;                 // Lücken ohne Aufnahme werden auf max. 2 s gek�
 const LONGPRESS_MS = 380;
 const FINE_PX_PER_FRAME = 14;  // Lupe: so viele Pixel pro Bild
 const MARK_LONGPRESS_MS = 450; // langes Drücken auf einen Clip = In, nochmal = Out
-const APP_VERSION = 'v5.9g';
+const APP_VERSION = 'v5.10';
 let PRUEF = new Set(), frZeit = 0; const FREI = new Map();   // FREI: hier gerade freigegeben (Cloudflare-Listen hängen bis ~60 s nach)   // v5.8: Export-IDs der Prüfversionen (Kunden-Freigabe), Zeit der letzten Prüfung
 const VBASE = Date.parse('2000-01-01T00:00:00.000Z') / 1000; // Zeitnullpunkt von Schnittversionen (Uhr zeigt 00:00:00)
 const TRACK_COLORS = ['#4c9aff', '#3dd68c', '#c084fc', '#ff8a4c', '#f472b6', '#22d3ee'];
@@ -87,6 +87,16 @@ function tcClip(sec, fps) {
   const s = Math.floor(f / fps);
   return `${pad(s / 60)}:${pad(s % 60)}:${pad(f % fps)}`;
 }
+// v5.9h (Robert 24.12.: „immer Datum und Uhrzeit dranschreiben“): „heute, 24.12., 14:03 Uhr“ bzw. „08.11.2026, 17:38 Uhr“; ohne gültige Zeit leer
+function zeitTxt(z) {
+  const d = z ? new Date(z) : null; if (!d || isNaN(d)) return '';
+  const g = new Date(); g.setDate(g.getDate() - 1);
+  const wann = d.toDateString() === new Date().toDateString() ? 'heute, ' : d.toDateString() === g.toDateString() ? 'gestern, ' : '';
+  return `${wann}${d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', ...(wann ? {} : { year: 'numeric' }) })}, ${d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })}\u00a0Uhr`;
+}
+const zeitHtml = (z, vor = '') => (zeitTxt(z) ? `<div class="wann">${vor}${zeitTxt(z)}</div>` : '');
+const HOCH = new Map();   // Export → Zeit der Bereitstellung laut Briefkasten (dieselbe Zeit wie in der „Laden“-Liste)
+const verZeit = (v) => HOCH.get(v.export_id) || v.hochgeladen || (v.manifest && v.manifest.erstellt) || v.imported;
 const durTxt = (s) => (s < 60 ? `${s.toFixed(1).replace('.', ',')} s` : `${Math.floor(s / 60)}:${pad(s % 60)} min`);
 const fmtGB = (b) => (b / 1e9).toFixed(2).replace('.', ',') + ' GB';
 const mbGb = (b) => (b < 1e9 ? Math.max(1, Math.round(b / 1e6)) + ' MB' : fmtGB(b));
@@ -154,9 +164,10 @@ async function showHome() {
     const st = await DB.get('state', p.id);
     const n = st ? (st.shortlist || st).selections.length : 0;
     const nv = st && st.versions ? st.versions.length : 0;
+    const jung = Math.max(0, ...((st && st.versions) || []).map((v) => +new Date(verZeit(v)) || 0));
     const el = document.createElement('div');
     el.className = 'proj';
-    el.innerHTML = `<div class="info"><div class="name">${esc(p.meta.name)}</div>
+    el.innerHTML = `<div class="info"><div class="name">${esc(p.meta.name)}</div>${jung ? zeitHtml(jung, 'neueste geladene Version: ') : ''}
       <div class="meta">${p.meta.kind === 'kunde' ? 'Video zum Prüfen' : `${p.meta.clips.length} Clips · ${fmtGB(p.bytes || 0)} · ${n} Auswahl`}${nv ? ` · ${nv} Version${nv > 1 ? 'en' : ''}` : ''}${p.missing ? ` · <span style="color:var(--red)">${p.missing} Dateien fehlen</span>` : ''}</div></div>
       <button class="primary">Öffnen</button><button class="ghost danger" title="Projekt vom Gerät löschen">✕</button>`;
     el.querySelector('.primary').onclick = () => openProject(p.id);
@@ -235,7 +246,7 @@ async function footageLoeschen(p) {
 }
 function wegFenster(liste, zurueck) {
   const fertig = async (xs) => { for (const x of xs) await DB.del('state', WEG + wegId(x)); log('angebot-wieder-da', { n: xs.length }); closeModal(); if (zurueck) zurueck(); else showHome(); };
-  modal(`<h2>Entfernte Einträge</h2><div class="ver-list">${liste.map((x, i) => `<div class="ver"><div class="info"><div class="name">${x.v ? '📥' : '🎞'} ${esc(x.v ? x.v.sequenz : x.link.projekt)}</div>
+  modal(`<h2>Entfernte Einträge</h2><div class="ver-list">${liste.map((x, i) => `<div class="ver"><div class="info"><div class="name">${x.v ? '📥' : '🎞'} ${esc(x.v ? x.v.sequenz : x.link.projekt)}</div>${x.v ? zeitHtml(x.v.hochgeladen) : ''}
       <div class="meta">${x.v ? esc(x.v.projekt || '') : 'Footage zum Sichten'}</div></div><button data-wieder="${i}">Wieder anzeigen</button></div>`).join('')}</div>
     <div class="row"><button id="wfNo">Schließen</button><span class="grow"></span>${liste.length > 1 ? '<button id="wfAlle" class="primary">Alle wieder anzeigen</button>' : ''}</div>`, (b) => {
     b.querySelector('#wfNo').onclick = zurueck || closeModal;
@@ -262,11 +273,13 @@ async function bkOffen(nurPid, mitWeg) {
     try { r = await (await fetch(`${link.url}/v1/versionen?k=${encodeURIComponent(link.key)}`)).json(); } catch { continue; }
     if (!r || !r.ok) continue;
     const da = await exportsAufGeraet(link.project_id);
+    for (const v of r.versionen || []) if (v.hochgeladen) HOCH.set(v.export_id, v.hochgeladen);
     for (const v of r.versionen || []) if (!da.has(v.export_id)) out.push({ link, v, weg: weg.has(v.export_id) });
   }
+  out.sort((a, b) => String(b.v.hochgeladen || '').localeCompare(String(a.v.hochgeladen || '')));   // v5.9h: neueste oben
   return mitWeg ? out : out.filter((x) => !x.weg);
 }
-const angebotHtml = ({ v }, i) => `<div class="proj neu"><div class="info"><div class="name">📥 ${esc(v.sequenz)}</div>
+const angebotHtml = ({ v }, i) => `<div class="proj neu"><div class="info"><div class="name">📥 ${esc(v.sequenz)}</div>${zeitHtml(v.hochgeladen)}
   <div class="meta">${v.pruefung ? '🔒 Prüfversion – noch nicht beim Kunden · ' : ''}${esc(v.projekt || '')} · neue Version zum Prüfen · ${durTxt(v.dauer || 0)} · ${(v.bytes / 1e6).toFixed(0)} MB</div></div>
   <button class="primary" data-laden="${i}">Laden</button><button class="ghost danger" data-ladenweg="${i}" title="Aus der Liste entfernen">✕</button></div>`;
 const fertigHtml = (l, i) => `<div class="proj"><div class="info"><div class="name">🏁 ${esc(l.projekt || (l.aufgeraeumt && l.aufgeraeumt.projekt) || 'Projekt')}</div>
@@ -640,6 +653,7 @@ async function enterContext(tab, versionId) {
   const h = S.hist[ctxKey()];
   if (h) { UNDO.length = 0; UNDO.push(...h.U); REDO.length = 0; REDO.push(...h.R); lastSnap = h.last; updateUndoBtns(); } else resetHistory();
   renderTabs();
+  document.body.classList.toggle('ist-version', isVersionView());
   $('listTitle').textContent = isVersionView() ? 'Kommentare' : 'Shortlist';
   log('kontext', { tab: S.ps.tab, version: ver ? ver.version_id : null });
   resizeCanvas(); showFrame(true); renderSide(); save(); bkRender();
@@ -986,7 +1000,7 @@ function updateHud(c) {
   if (S.ver && (sg ? sg.shot.id : null) !== S.cardShot) {
     const cs = S.curSel && sels().includes(S.curSel) ? S.curSel : null;
     const inScene = cs && sg && (() => { const [a, b] = selRange(cs); return b >= c.s + sg.a && a < c.s + sg.b; })();
-    if (cs && !inScene) { S.curSel = null; renderSide(); } else if (!S.curSel) renderCurrent();
+    if (cs && !cs.vo && !inScene) { S.curSel = null; renderSide(); } else if (!S.curSel) renderCurrent();
     updateNoteTarget();
   }
   $('hud').innerHTML = !c ? '' : sg
@@ -1012,7 +1026,7 @@ async function play() {
   if (c.missing) { toast('Datei fehlt: ' + c.file); log('play-datei-fehlt', { clip: c.id }); return; }
   if (video.dataset.cid !== c.id) showFrame(true);
   S.playing = true; setPlayIcons(true);
-  video.muted = S.muted;
+  video.muted = VO ? !voMithoeren : S.muted; voBereit();
   S.lastCT = -1; S.lastAdvance = performance.now();
   clearInterval(S.playTimer); S.playTimer = setInterval(playTick, 33);
   log('play', vstate());
@@ -1029,10 +1043,11 @@ async function play() {
   }
 }
 function stopPlay() {
-  if (!S.playing) return;
+  if (!S.playing) { if (VO) voStopp(); return; }
   S.playing = false; setPlayIcons(false);
   clearInterval(S.playTimer); clearTimeout(S.switchTimer); video.removeEventListener('seeked', resumeAfterSwitch);
   S.switching = false; video.pause(); save();
+  voStille(); if (VO) voStopp();
   tempoVorschau();
   log('stop', vstate());
   if (CUT.rec) setTimeout(stopCutRec, 0);
@@ -1089,6 +1104,7 @@ function playTick() {
     }
     updateHud(shownClip());
   }
+  voTick(sk);
   requestDraw();
 }
 
@@ -1372,6 +1388,7 @@ function selLabel(s) {
     const sh = S.ver.manifest.shots.find((x) => x.id === s.shot);
     return { dot: '#4c9aff', l1: `💬 Shot ${sh ? sh.nr : '?'} · ${sh ? shotName(sh) : ''}`, l2: s.text || '' };
   }
+  if (s.vo) return { dot: '#ff453a', l1: `● Voice-over ${clock(s.t)}`, l2: durTxt(s.dauer) + (s.text ? ' · ' + s.text : '') };
   if (s.kind === 'marker' && s.take) return { dot: '#f2c14e', l1: takeName(s.take), l2: s.text || '' };
   if (s.kind === 'marker' && s.cut) return { dot: '#f2c14e', l1: `✂ Cut ${clock(s.t)} · Vorrang`, l2: s.text || '' };
   if (s.kind === 'marker') return { dot: '#fff', l1: `⚑ Marker ${clock(s.t)}`, l2: s.text || '' };
@@ -1382,7 +1399,7 @@ function renderSide() {
   pnKnopf();   // goldener Projektnotiz-Knopf: Anzahl aktuell halten
   const list = $('selList');
   const all = [...sels()].sort((a, b) => (!!b.cut - !!a.cut) || selRange(a)[0] - selRange(b)[0]);   // Cut-Kommentare (Vorrang) zuerst
-  $('selCount').textContent = `${all.filter((s) => s.kind === 'range').length} ${isVersionView() ? 'Bereiche' : 'Clips'} · ${all.filter((s) => s.kind === 'marker').length} Marker`;
+  $('selCount').textContent = `${all.filter((s) => s.kind === 'range').length} ${isVersionView() ? 'Bereiche' : 'Clips'} · ${all.filter((s) => s.kind === 'marker' && !s.vo).length} Marker${all.some((s) => s.vo) ? ` · ${all.filter((s) => s.vo).length} Voice-over` : ''}`;
   list.innerHTML = changesHtml();
   list.querySelectorAll('.chg').forEach((el) => el.onclick = () => {
     const sg = S.vsegs.find((x) => x.shot.id === el.dataset.shot); if (!sg) return;
@@ -1405,6 +1422,7 @@ function renderCurrent() {
   const box = $('current'); const s = S.curSel;
   if ((!s || !sels().includes(s)) && S.ver) { renderShotCard(box); return; }
   if (!s || !sels().includes(s)) { box.innerHTML = ''; return; }
+  if (s.vo) { voKarte(box, s); return; }
   const L = selLabel(s);
   let h = `<div class="card-title"><span class="dot" style="background:${L.dot}"></span><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(L.l1)}</span>
     <button class="ghost danger" data-k="del" title="Auswahl löschen">🗑</button></div>`;
@@ -1557,7 +1575,7 @@ function selAtPlayhead() {
 const recBtns = (on) => document.querySelectorAll('[data-act=rec], .rec-scene').forEach((b) => b.classList.toggle('on', on));
 // Liegt die Auswahl am Abspielzeiger? (Bereich: zwischen IN und OUT; Marker: höchstens 0,3 s daneben)
 function amZeiger(s) {
-  if (!s || !sels().includes(s)) return false;
+  if (!s || s.vo || !sels().includes(s)) return false;
   const [a, b] = selRange(s);
   return s.kind === 'marker' ? Math.abs(S.T - a) <= 0.3 : S.T >= a && S.T <= b;
 }
@@ -1565,6 +1583,7 @@ function amZeiger(s) {
 // genau dieser Stelle. Früher hing die Notiz an der zuletzt gewählten Auswahl, auch wenn der Zeiger längst woanders stand
 // (Robert 07.11.: Notiz nach IN/OUT außerhalb gesprochen → landete beim Bereich statt als Marker an der Stelle).
 async function toggleRec(ziel) {
+  if (VO) { voStopp(); return; }
   if (rec) { rec.stop(); return; }
   if (recStarting) return;
   recStarting = true;
@@ -1692,7 +1711,7 @@ function tempoVorschau() {
 // Tempo am Abspielzeiger: Bereich mit Tempo (aktive Spur zuerst); beim Cut-Takt immer 100 %
 // (in der Schnittversion bleibt die Version selbst auf 100 % – das Tempo zeigt tempoVorschau)
 function tempoAt(T) {
-  if (CUT.rec || CUT.countdown) return 100;
+  if (VO || CUT.rec || CUT.countdown) return 100;
   if (S.ver) return 100;
   const hits = sels().filter((x) => x.kind === 'range' && x.tempo && (() => { const [a, b] = selRange(x); return T >= a && T <= b; })());
   const h = hits.find((x) => x.track === S.activeTrack) || hits[0];
@@ -1707,8 +1726,8 @@ function tempoAt(T) {
 const ANH_MAX = 60 * 1024 * 1024, ANH_TEIL = 19 * 1024 * 1024;
 const istAnhang = (n) => !!n && n.art === 'datei';
 const anzAnh = (s) => (s.notes || []).filter(istAnhang).length;
-const anzSprache = (s) => (s.notes || []).filter((n) => !istAnhang(n)).length;
-const anhFelder = (n) => (istAnhang(n) ? { art: 'datei', name: n.name, size: n.size } : {});
+const anzSprache = (s) => (s.notes || []).filter((n) => !istAnhang(n) && n.art !== 'vo').length;
+const anhFelder = (n) => (istAnhang(n) ? { art: 'datei', name: n.name, size: n.size } : n.art === 'vo' ? { art: 'vo', vor: n.vor } : {});
 const anhIcon = (n) => (/^image\//.test(n.mime) ? '🖼' : /^video\//.test(n.mime) ? '🎞' : '📄');
 const mbTxt = (b) => (b >= 1048576 ? (b / 1048576).toFixed(1).replace('.', ',') + ' MB' : Math.max(1, Math.round(b / 1024)) + ' KB');
 const anhKnopf = (attr) => `<button type="button" class="anh-plus" ${attr} title="Bild, Video oder Datei anhängen" aria-label="Anhang hinzufügen">＋</button>`;
@@ -1987,7 +2006,7 @@ function draw() {
   };
   for (const s of sels()) {
     if (s.kind === 'marker') {
-      const x = xOf(s.t); if (x < HEAD || x > w) continue;
+      const x = xOf(s.t); if (s.vo || x < HEAD || x > w) continue;
       ctx.strokeStyle = s === S.curSel ? '#f2c14e' : '#ffffffaa'; ctx.lineWidth = 2;
       ctx.beginPath(); ctx.moveTo(x, RULER); ctx.lineTo(x, h); ctx.stroke();
       ctx.fillStyle = ctx.strokeStyle; ctx.beginPath(); ctx.moveTo(x, RULER); ctx.lineTo(x + 10, RULER + 5); ctx.lineTo(x, RULER + 10); ctx.fill();
@@ -2029,12 +2048,14 @@ function draw() {
     ctx.fillStyle = FS ? 'rgba(255,255,255,0.05)' : '#141518'; ctx.fillRect(HEAD, G.cy + 1, w - HEAD, COM_H - 3);
     for (const s of sels()) {
       if (s.kind !== 'marker') continue;
+      if (s.vo) { voBalken(s, xOf(s.t), xOf(s.t + s.dauer), G.cy + 4, COM_H - 9, s === S.curSel, w); continue; }
       const x = xOf(s.t); if (x < HEAD - 20 || x > w + 20) continue;
       const cur = s === S.curSel;
       ctx.fillStyle = cur ? '#f2c14e' : s.cut ? '#ff9f0a' : '#e8e8ec';
       ctx.beginPath(); roundRect(x - 2, G.cy + 4, 18, COM_H - 9, 4); ctx.fill();
       ctx.fillStyle = '#111'; ctx.font = '700 10px sans-serif'; ctx.fillText(s.cut ? '✂' : s.notes.length ? '🎙' : '⚑', x + 1, G.cy + 18);
     }
+    if (VO && S.T > VO.t) voBalken(VO, xOf(VO.t), xOf(S.T), G.cy + 4, COM_H - 9, true, w);
     const takes = [...(S.state.takes || [])]; if (CUT.rec) takes.push({ ...CUT.rec, end: S.T, live: true });
     const eff = new Set(effectiveCuts().map((c) => c.take + ':' + c.t));
     takes.forEach((tk, k) => {
@@ -2181,8 +2202,9 @@ function hit(x, y) {
   const G = laneGeom();
   if (y >= G.cy && y < G.cy + COM_H) {
     if (x < HEAD) return { type: 'comment' };
-    const m = sels().filter((s) => s.kind === 'marker').map((s) => ({ s, d: Math.abs(xOf(s.t) + 7 - x) })).sort((a, b) => a.d - b.d)[0];
-    return m && m.d < 18 ? { type: 'comment', marker: m.s } : { type: 'comment' };
+    const m = sels().filter((s) => s.kind === 'marker' && !s.vo).map((s) => ({ s, d: Math.abs(xOf(s.t) + 7 - x) })).sort((a, b) => a.d - b.d)[0];
+    const vo = voListe().reverse().find((s) => x >= xOf(s.t) - 6 && x <= Math.max(xOf(s.t + s.dauer), xOf(s.t) + 12) + 6);
+    return m && m.d < 18 ? { type: 'comment', marker: m.s } : vo ? { type: 'comment', marker: vo } : { type: 'comment' };
   }
   if (G.nt && y >= G.ty(0)) {
     const tk = (S.state.takes || [])[Math.floor((y - G.ty(0)) / TAKE_H)];
@@ -2218,6 +2240,7 @@ function hit(x, y) {
   return { type: 'lane', track };
 }
 cv.addEventListener('pointerdown', (e) => {
+  if (VO) { voStopp(); return; }   // Tipp beendet nur das Voice-over, startet nichts Neues
   try { cv.setPointerCapture(e.pointerId); } catch { /* synthetische Events */ }
   const r = cv.getBoundingClientRect();
   ptrs.set(e.pointerId, { x: e.clientX - r.left, y: e.clientY - r.top });
@@ -2432,7 +2455,7 @@ async function exportCtx(ctx, view, probleme, wo) {
       if (b) notes.push({ id: n.id, mime: n.mime, dur: n.dur, ...anhFelder(n), created: new Date(n.created).toISOString(), data: await blobToB64(b) });
       else missingAudio++;
     }
-    const base = { id: s.id, kind: s.kind, stars: s.stars, text: s.text, created: new Date(s.created).toISOString(), notes, ...(s.shot ? { shot: s.shot } : {}), ...(s.cut ? { cut: true } : {}), ...(s.take ? takeFeld(s.take) : {}), ...(s.tempo ? { tempo: s.tempo, tempo_info: s.tempoInfo || null } : {}) };
+    const base = { id: s.id, kind: s.kind, stars: s.stars, text: s.text, created: new Date(s.created).toISOString(), notes, ...(s.shot ? { shot: s.shot } : {}), ...(s.cut ? { cut: true } : {}), ...(s.vo ? { vo: true, dauer: s.dauer } : {}), ...(s.take ? takeFeld(s.take) : {}), ...(s.tempo ? { tempo: s.tempo, tempo_info: s.tempoInfo || null } : {}) };
     if (s.kind === 'marker') {
       selections.push(view.isVersion ? { ...base, t: rel(s.t), frame: Math.round(rel(s.t) * view.fps), clock: clock(rel(s.t), view.fps) }
         : { ...base, clock: clock(s.t), t: s.t });
@@ -2479,6 +2502,7 @@ async function buildExport() {
   };
   const legacy = meta.kind === 'version'; // „Schnittversion prüfen“: ein Video ohne Manifest
   Object.assign(out, await exportCtx(ps.shortlist, footView(foot, legacy), probleme, legacy ? 'Video' : 'Shortlist'));
+  if (legacy && foot[0]) { out.dauer = foot[0].dur; out.voiceover = voExport(ps.shortlist, foot[0].s0); }
   if (proj.missing) probleme.push(`Footage: ${proj.missing} Dateien fehlen auf diesem Gerät (Auswahl bleibt erhalten)`);
   out.versionen = [];
   for (const v of ps.versions) {
@@ -2488,7 +2512,7 @@ async function buildExport() {
     out.versionen.push({ version_id: v.version_id, export_id: v.export_id, sequenz: v.manifest.sequenz, datei: v.datei, fps: v.manifest.fps,
       timeline_fingerprint: v.manifest.timeline_fingerprint, importiert: new Date(v.imported).toISOString(),
       ereignisse: v.ctx.ereignisse || [], auftraege: BTV.auftraege(v.manifest, v.ctx.ereignisse || []),
-      kommentare: x.selections, takes: x.takes, cuts: x.cuts, bewertungen: shotRatings(v) });
+      dauer: v.dur, voiceover: voExport(v.ctx, VBASE), kommentare: x.selections, takes: x.takes, cuts: x.cuts, bewertungen: shotRatings(v) });
   }
   // Stände zu Versionen, die auf diesem Gerät (noch) nicht importiert sind, unverändert mitgeben – nichts geht verloren
   for (const w of Object.values(ps.wartend || {})) { out.versionen.push(w); probleme.push(`${w.sequenz || w.version_id}: nur Stand, Version auf diesem Gerät nicht importiert`); }
@@ -2610,7 +2634,7 @@ async function importSels(arr, clipIdOf) {
       notes.push({ id: n.id, mime: n.mime, dur: n.dur, ...anhFelder(n), created: Date.parse(n.created) });
     }
     const base = { id: x.id, kind: x.kind, stars: x.stars || 0, text: x.text || '', notes, created: Date.parse(x.created), ...(x.tempo ? { tempo: x.tempo, tempoInfo: x.tempo_info || null } : {}) };
-    if (x.kind === 'marker') { list.push({ ...base, t: x.t, ...(x.shot ? { shot: x.shot } : {}), ...(x.cut ? { cut: true } : {}), ...(x.take ? { take: x.take } : {}) }); continue; }
+    if (x.kind === 'marker') { list.push({ ...base, t: x.t, ...(x.shot ? { shot: x.shot } : {}), ...(x.cut ? { cut: true } : {}), ...(x.vo ? { vo: true, dauer: x.dauer } : {}), ...(x.take ? { take: x.take } : {}) }); continue; }
     const cid = clipIdOf(x);
     if (cid) list.push({ ...base, clipId: cid, track: x.track, inT: x.in, outT: x.out, open: !!x.open });
     else skipped++;
@@ -3296,6 +3320,7 @@ function help() {
     <li><b>Lange auf die Timeline oder aufs Video drücken</b> = IN am Abspielzeiger, nochmal lange drücken = OUT. Beliebig viele Stellen pro Clip; alles außerhalb wird ausgegraut. Lange auf einen gelben Rand drücken = Lupe zum Feinjustieren.</li>
     <li><b>Shortlist | Edit</b> oben: <b>Shortlist</b> = Footage sichten. <b>Edit</b> = eine Schnittversion dieses Drehs ansehen und kommentieren. Mit <b>Edit ▾</b> Versionen wählen oder importieren (im Ordner <i>Versionen</i> Video + gleichnamige .json auswählen). Jede Version hat eigene Kommentare, Cut-Takes, Position und Rückgängig. Die Spur zeigt die Shots der Version: blau = änderbar, schraffiert = gesperrt (kommentierbar). ⏮ ⏭ springen von Shot zu Shot. Rechts: Shot am Abspielzeiger mit <b>★ 1–3</b> oder <b>✕ Muss raus</b> (rot, nur Markierung – es wird nichts entfernt) bewerten, Tasten 1–3 / X.</li>
     <li><b>Schnittversion prüfen</b> (Startseite): ein fertiges Video laden. <b>✂</b> in der Leiste öffnet den Cut-Takt: <b>▶</b> startet die Takt-Aufnahme nach 3-2-1, <b>✂</b> setzt Cuts (ohne Aufnahme: ein einzelner Cut am Abspielzeiger), rotes <b>■</b> stoppt. Jede Aufnahme ist ein Take (gelbe Striche); neuere Takes ersetzen ältere in ihrem Bereich. Take antippen → ✕ löscht. Am PC: B = Aufnahme, C = Cut, V = Stopp.</li>
+    <li><b>● Voice-over</b> (roter Punkt, nur in Schnittversionen): Abspielzeiger dorthin, wo die Stimme beginnen soll, Punkt antippen. Das Video startet 3 s vorher und zählt 3-2-1, dann sprichst du. Punkt oder ■ beendet. Danach anhören, neu aufnehmen oder verschieben. Der Filmton ist beim Sprechen aus, mit Kopfhörern kannst du ihn über <b>🎧</b> einschalten.</li>
     <li><b>▶★ Shortlist abspielen</b>: spielt nur deine In/Out-Stellen nacheinander; oben ★★★ zum Bewerten (Taste 1–3), ⏮ ⏭ = vorige/nächste Stelle, Play/Pause beendet.</li>
     <li><b>💬 Kommentar-Zeile</b> unter den Spuren antippen = Marker am Abspielzeiger + Sprachnotiz startet sofort (🎙 nochmal = Ende). Vorhandenen Kommentar antippen = auswählen. Bereich kommentieren: IN/OUT setzen + Notiz – bei Schnittversionen wird der Bereich dunkler.</li>
     <li>Die Zeile <b>„🎙 Notiz zu …“</b> zeigt immer, wohin die nächste Sprachnotiz geht. Eintrag in der Shortlist oder auf der Timeline antippen = auswählen.</li>
@@ -3495,7 +3520,8 @@ const ACT = {
   prevClip: () => { if (reelMove(-1)) return; stopPlay(); const c = prevClipStart(S.T); if (c) { S.T = c.s; showFrame(true); requestDraw(); save(); } },
   nextClip: () => { if (reelMove(1)) return; stopPlay(); const c = nextClipStart(S.T); if (c) { S.T = c.s; showFrame(true); requestDraw(); save(); } },
   in: markIn, out: markOut, marker: addMarker, rec: toggleRec,
-  mute: () => { S.muted = !S.muted; video.muted = S.muted; updateMute(); },
+  mute: () => { S.muted = !S.muted; if (!VO) video.muted = S.muted; updateMute(); },
+  vo: () => voKnopf(),
   undo, redo,
   fs: () => toggleFS(),
   cutmode: () => toggleCutMode(),
@@ -3517,6 +3543,7 @@ let vPress = null;
 // links/rechts wischen spult durchs Footage wie die Zeitleiste (auch bei ausgeblendeter Bedienung).
 $('videoWrap').addEventListener('pointerdown', (e) => {
   if (e.target.closest('button') || (typeof SL !== 'undefined' && SL)) return;
+  if (VO) { voStopp(); return; }
   vPress = { x: e.clientX, y: e.clientY, long: false, art: null, d0: r2d(S.T), war: S.playing };
   try { $('videoWrap').setPointerCapture(e.pointerId); } catch { /* egal */ }
   vPress.timer = setTimeout(() => { if (vPress && !vPress.art) { vPress.long = true; log('knopf', { act: 'video-lang' }); markAtPlayhead(); } }, MARK_LONGPRESS_MS);
@@ -3767,13 +3794,13 @@ function versionSheet() {
     const m = v.manifest, n = m.shots.length, ne = m.shots.filter((s) => s.editierbar).length;
     const nk = v.ctx.selections.length, nev = (v.ctx.ereignisse || []).length;
     const br = Object.values(v.ctx.bewertungen || {}), nrot = br.filter((x) => x.wert === 'rot').length;
-    return `<div class="ver${S.ver === v ? ' cur' : ''}"><div class="info"><div class="name">${esc(m.sequenz)}${PRUEF.has(v.export_id) ? ' <span class="pruef">🔒 Prüfversion – noch nicht beim Kunden</span>' : ''}</div>
+    return `<div class="ver${S.ver === v ? ' cur' : ''}"><div class="info"><div class="name">${esc(m.sequenz)}${PRUEF.has(v.export_id) ? ' <span class="pruef">🔒 Prüfversion – noch nicht beim Kunden</span>' : ''}</div>${zeitHtml(verZeit(v))}
       <div class="meta">${durTxt(m.dauer_frames / m.fps)} · ${ne} von ${n} Shots änderbar · ${nk} Kommentar${nk === 1 ? '' : 'e'}${nev ? ` · ${nev} Änderung${nev === 1 ? '' : 'en'}` : ''}${br.length ? ` · ${br.length} bewertet${nrot ? ` (${nrot} rot)` : ''}` : ''}<br>
-      importiert ${new Date(v.imported).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' })}</div></div>
+      auf dieses Gerät geladen: ${zeitTxt(v.imported)}</div></div>
       <button class="primary" data-open="${esc(v.version_id)}">Öffnen</button><button class="ghost danger" data-del="${esc(v.version_id)}" title="Version vom Gerät entfernen">✕</button></div>`;
   };
   modal(`<h2>Versionen</h2>
-    <div class="ver-list">${vs.length ? vs.map(row).join('') : '<p class="hint">Noch keine Version in diesem Projekt.</p>'}
+    <div class="ver-list">${vs.length ? [...vs].sort((a, b) => new Date(verZeit(b)) - new Date(verZeit(a))).map(row).join('') : '<p class="hint">Noch keine Version in diesem Projekt.</p>'}
     ${w.map((x) => `<div class="ver wait"><div class="info"><div class="name">${esc(x.sequenz || x.version_id)}</div><div class="meta">Stand vorhanden – Video + JSON noch importieren</div></div></div>`).join('')}</div>
     <div id="verLaden"></div>
     <label class="import-btn"><input id="verInput" type="file" multiple accept=".json,.mp4,application/json,video/mp4"><span>＋ Version importieren</span></label>
@@ -3861,7 +3888,7 @@ async function importVersionPairInner(files) {
   try { await DB.put('files', blob, key); } finally { DB.gross--; }
   $('impBar').style.width = '100%';
   let ver = S.ps.versions.find((v) => v.version_id === m.version_id);
-  const info = { export_id: m.export.export_id, datei: vf.name, file: key, dur: m.dauer_frames / m.fps, imported: Date.now(), manifest: m };
+  const info = { export_id: m.export.export_id, datei: vf.name, file: key, dur: m.dauer_frames / m.fps, imported: Date.now(), manifest: m, ...(HOCH.has(m.export.export_id) ? { hochgeladen: HOCH.get(m.export.export_id) } : {}) };
   let neu = false;
   if (ver) {
     const oldFile = ver.file;
@@ -3993,6 +4020,8 @@ window.addEventListener('pagehide', () => {
 // Früher: bei Rückkehr neu laden. Das schloss am iPad die gerade offene Dateiauswahl (Bildschirmaufnahme 07.11.) –
 // die Verbindung öffnet sich jetzt bei Bedarf selbst wieder, Neuladen ist nicht mehr nötig.
 window.addEventListener('pageshow', (e) => { if (e.persisted) log('seite-zurueck'); });
+// v5.9h: zurück in der App → Liste der ladbaren Versionen auffrischen (sonst fehlte eine neue Version bis zum Neustart)
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !$('home').classList.contains('hidden') && $('modal').classList.contains('hidden')) bkAngeboteZeigen(); });
 document.addEventListener('visibilitychange', () => {
   log(document.hidden ? 'app-hintergrund' : 'app-vordergrund', vstate());
   if (document.hidden) {
@@ -4037,7 +4066,7 @@ async function bkSetup(key, url) {
     return;
   }
   const offen = await bkOffen(r.project_id).catch(() => []);
-  const neu = offen[offen.length - 1];
+  const neu = offen[0];   // neueste zuerst (v5.9h)
   modal(`<h2>${neu ? 'Dein Video ist bereit' : 'Senden eingerichtet'}</h2>
     ${neu ? `<p><b>${esc(neu.v.sequenz)}</b> liegt für dich bereit. Tippe auf <b>„Laden“</b> – das Video kommt direkt in Framepoint.</p>` : ''}
     <p>${neu ? 'Wenn du fertig bist, tippst du auf <b>„Senden“</b>: Dein Stand' : `Für <b>${esc(r.projekt)}</b> (${esc(r.name)}): Mit <b>„Senden“</b> geht dein Stand`} – Kommentare, Bewertungen und
