@@ -9,7 +9,7 @@ const GAP = 2;                 // Lücken ohne Aufnahme werden auf max. 2 s gek�
 const LONGPRESS_MS = 380;
 const FINE_PX_PER_FRAME = 14;  // Lupe: so viele Pixel pro Bild
 const MARK_LONGPRESS_MS = 450; // langes Drücken auf einen Clip = In, nochmal = Out
-const APP_VERSION = 'v5.10';
+const APP_VERSION = 'v5.11';
 let PRUEF = new Set(), frZeit = 0; const FREI = new Map();   // FREI: hier gerade freigegeben (Cloudflare-Listen hängen bis ~60 s nach)   // v5.8: Export-IDs der Prüfversionen (Kunden-Freigabe), Zeit der letzten Prüfung
 const VBASE = Date.parse('2000-01-01T00:00:00.000Z') / 1000; // Zeitnullpunkt von Schnittversionen (Uhr zeigt 00:00:00)
 const TRACK_COLORS = ['#4c9aff', '#3dd68c', '#c084fc', '#ff8a4c', '#f472b6', '#22d3ee'];
@@ -105,7 +105,16 @@ function toast(msg, ms = 2200) {
   const t = $('toast'); t.textContent = msg; t.classList.remove('hidden');
   clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.add('hidden'), ms);
 }
+const modalWartet = [];
 function modal(html, onReady) {
+  if (typeof VO !== 'undefined' && (VO || recStarting)) {   // v5.11: Fenster, die von selbst aufgehen (Push-Frage, Musik), warten das Ende der Aufnahme ab
+    modalWartet.push([html, onReady]);
+    if (modalWartet.length === 1) { const t = setInterval(() => {   // nacheinander zeigen, keins geht verloren
+      if (VO || rec || recStarting || !$('modal').classList.contains('hidden')) return;
+      modal(...modalWartet.shift()); if (!modalWartet.length) clearInterval(t);
+    }, 400); }
+    return;
+  }
   $('modalBox').innerHTML = html; $('modal').classList.remove('hidden');
   if (onReady) onReady($('modalBox'));
 }
@@ -639,7 +648,7 @@ async function enterContext(tab, versionId) {
     c.missing = !S.urls.has(c.id);
     S.clips = [c];
     S.vsegs = visibleShots(ver.manifest);
-    wellenHolen(ver);
+    wellenHolen(ver); stHolen(ver);
   } else {
     S.ver = null; S.state = S.ps.shortlist; S.tracks = S.footTracks; S.clips = S.footClips; S.vsegs = null;
   }
@@ -986,6 +995,7 @@ video.addEventListener('timeupdate', () => {
 function updateNoteTarget() {
   const el = $('noteTarget'); if (!el) return;
   const cs = amZeiger(S.curSel) ? S.curSel : null;   // gleiche Regel wie toggleRec (🎙 im Transport)
+  const sp = stGewaehlt(); if (sp) { el.innerHTML = `🎙 Notiz zu: <b>Passage ${sp.nr}</b>`; el.classList.add('on'); return; }
   const s = cs || selAtPlayhead();
   if (!s) { el.textContent = '🎙 neue Notiz → Marker an dieser Stelle'; el.classList.remove('on'); return; }
   const L = selLabel(s);
@@ -1389,6 +1399,7 @@ function selLabel(s) {
     return { dot: '#4c9aff', l1: `💬 Shot ${sh ? sh.nr : '?'} · ${sh ? shotName(sh) : ''}`, l2: s.text || '' };
   }
   if (s.vo) return { dot: '#ff453a', l1: `● Voice-over ${clock(s.t)}`, l2: durTxt(s.dauer) + (s.text ? ' · ' + s.text : '') };
+  if (s.passage) return { dot: '#5ac8fa', l1: `💬 Sprechtext ${clock(s.t)}${stText() && s.passage_rev === stText().rev ? '' : ' · frühere Fassung'}`, l2: s.text || '' };
   if (s.kind === 'marker' && s.take) return { dot: '#f2c14e', l1: takeName(s.take), l2: s.text || '' };
   if (s.kind === 'marker' && s.cut) return { dot: '#f2c14e', l1: `✂ Cut ${clock(s.t)} · Vorrang`, l2: s.text || '' };
   if (s.kind === 'marker') return { dot: '#fff', l1: `⚑ Marker ${clock(s.t)}`, l2: s.text || '' };
@@ -1400,7 +1411,7 @@ function renderSide() {
   const list = $('selList');
   const all = [...sels()].sort((a, b) => (!!b.cut - !!a.cut) || selRange(a)[0] - selRange(b)[0]);   // Cut-Kommentare (Vorrang) zuerst
   $('selCount').textContent = `${all.filter((s) => s.kind === 'range').length} ${isVersionView() ? 'Bereiche' : 'Clips'} · ${all.filter((s) => s.kind === 'marker' && !s.vo).length} Marker${all.some((s) => s.vo) ? ` · ${all.filter((s) => s.vo).length} Voice-over` : ''}`;
-  list.innerHTML = changesHtml();
+  list.innerHTML = changesHtml(); stListe(list);
   list.querySelectorAll('.chg').forEach((el) => el.onclick = () => {
     const sg = S.vsegs.find((x) => x.shot.id === el.dataset.shot); if (!sg) return;
     stopPlay(); S.curSel = null; S.T = S.clips[0].s + sg.a; showFrame(true); renderSide(); requestDraw();
@@ -1420,6 +1431,7 @@ function renderSide() {
 function renderCurrent() {
   updateNoteTarget();
   const box = $('current'); const s = S.curSel;
+  const sp = stGewaehlt(); if (sp) { stKarte(box, sp); return; }
   if ((!s || !sels().includes(s)) && S.ver) { renderShotCard(box); return; }
   if (!s || !sels().includes(s)) { box.innerHTML = ''; return; }
   if (s.vo) { voKarte(box, s); return; }
@@ -1588,18 +1600,20 @@ async function toggleRec(ziel) {
   if (recStarting) return;
   recStarting = true;
   stopPlay();
+  if (!ziel && stGewaehlt()) ziel = { passage: S.curPass };   // v5.11: 🎙 bei offener Passage = Feedback zu dieser Passage
   const ctxObj = S.state; // Ziel-Kontext vor dem ersten await festhalten (F01)
-  const tk = ziel !== 'szene' && !CUT.rec && !CUT.countdown ? gewaehlterTake() : null;   // gewählter Take hat Vorrang (v4.9u)
-  let s = !tk && ziel !== 'szene' && amZeiger(S.curSel) ? S.curSel : null;
+  const tk = !ziel && !CUT.rec && !CUT.countdown ? gewaehlterTake() : null;   // gewählter Take hat Vorrang (v4.9u)
+  let s = !tk && !ziel && amZeiger(S.curSel) ? S.curSel : null;
   const mime = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm'].find((m) => window.MediaRecorder && MediaRecorder.isTypeSupported(m));
   let stream;
   try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
   catch (e) { recStarting = false; log('mikro-fehler', { name: e.name, msg: e.message }); toast('Kein Mikrofonzugriff – in den Einstellungen erlauben'); return; }
   if (tk) { s = takeKommentar(tk, true); toast('🎙 Kommentar zum gewählten Take', 1500); }
   if (!s && ziel === 'szene' && S.ver && shotNow()) s = shotComment(shotNow().shot, true); // Kommentar zur Szene am Abspielzeiger
+  if (ziel && ziel.passage) s = stKommentar(ziel.passage, true);
   if (!s) s = selAtPlayhead();
   if (!s) { s = addMarker(); toast('Notiz als Marker an dieser Stelle'); }
-  S.curSel = s.shot ? null : s; renderSide();
+  S.curSel = s.shot || s.passage ? null : s; renderSide();
   const target = { pid: S.proj.id, ctx: ctxObj, selId: s.id, t: S.T };
   const chunks = []; const t0 = Date.now();
   let r;
@@ -1619,7 +1633,7 @@ async function toggleRec(ziel) {
     if (!dest) { dest = { id: uid(), kind: 'marker', t: target.t, stars: 0, text: '', notes: [], created: Date.now() }; list.push(dest); toast('Auswahl war weg → Notiz als Marker gespeichert'); }
     if (dest.take && S.state === target.ctx) S.selTake = dest.take;
     dest.notes.push(n);
-    if (S.state === target.ctx && !dest.shot) S.curSel = dest;
+    if (S.state === target.ctx && !dest.shot && !dest.passage) S.curSel = dest;
     log('notiz-ende', { s: n.dur.toFixed(1), zu: dest.id });
     changed();
   };
@@ -2048,7 +2062,11 @@ function draw() {
     ctx.fillStyle = FS ? 'rgba(255,255,255,0.05)' : '#141518'; ctx.fillRect(HEAD, G.cy + 1, w - HEAD, COM_H - 3);
     for (const s of sels()) {
       if (s.kind !== 'marker') continue;
-      if (s.vo) { voBalken(s, xOf(s.t), xOf(s.t + s.dauer), G.cy + 4, COM_H - 9, s === S.curSel, w); continue; }
+      if (s.vo) {   // v5.11: gültige Stücke dort, wo sie im Film liegen; Ungültiges blass an der Aufnahmestelle
+        const st = s.notes.length ? stStuecke(s) : []; if (!st.length) ctx.globalAlpha = 0.3;
+        for (const o of st.length ? st : [{ a: s.t, b: s.t + s.dauer }]) voBalken(s, xOf(o.a), xOf(o.b), G.cy + 4, COM_H - 9, s === S.curSel, w);
+        ctx.globalAlpha = 1; continue;
+      }
       const x = xOf(s.t); if (x < HEAD - 20 || x > w + 20) continue;
       const cur = s === S.curSel;
       ctx.fillStyle = cur ? '#f2c14e' : s.cut ? '#ff9f0a' : '#e8e8ec';
@@ -2203,7 +2221,8 @@ function hit(x, y) {
   if (y >= G.cy && y < G.cy + COM_H) {
     if (x < HEAD) return { type: 'comment' };
     const m = sels().filter((s) => s.kind === 'marker' && !s.vo).map((s) => ({ s, d: Math.abs(xOf(s.t) + 7 - x) })).sort((a, b) => a.d - b.d)[0];
-    const vo = voListe().reverse().find((s) => x >= xOf(s.t) - 6 && x <= Math.max(xOf(s.t + s.dauer), xOf(s.t) + 12) + 6);
+    const voBei = (s, o) => x >= xOf(o.a) - 6 && x <= Math.max(xOf(o.b), xOf(o.a) + 12) + 6;
+    const vo = voListe().reverse().find((s) => stStuecke(s).some((o) => voBei(s, o))) || voListe().reverse().find((s) => !stStuecke(s).length && voBei(s, { a: s.t, b: s.t + s.dauer }));
     return m && m.d < 18 ? { type: 'comment', marker: m.s } : vo ? { type: 'comment', marker: vo } : { type: 'comment' };
   }
   if (G.nt && y >= G.ty(0)) {
@@ -2455,7 +2474,7 @@ async function exportCtx(ctx, view, probleme, wo) {
       if (b) notes.push({ id: n.id, mime: n.mime, dur: n.dur, ...anhFelder(n), created: new Date(n.created).toISOString(), data: await blobToB64(b) });
       else missingAudio++;
     }
-    const base = { id: s.id, kind: s.kind, stars: s.stars, text: s.text, created: new Date(s.created).toISOString(), notes, ...(s.shot ? { shot: s.shot } : {}), ...(s.cut ? { cut: true } : {}), ...(s.vo ? { vo: true, dauer: s.dauer } : {}), ...(s.take ? takeFeld(s.take) : {}), ...(s.tempo ? { tempo: s.tempo, tempo_info: s.tempoInfo || null } : {}) };
+    const base = { id: s.id, kind: s.kind, stars: s.stars, text: s.text, created: new Date(s.created).toISOString(), notes, ...(s.shot ? { shot: s.shot } : {}), ...(s.cut ? { cut: true } : {}), ...(s.vo ? { vo: true, dauer: s.dauer, ...(s.passagen ? { passagen: s.passagen } : {}), ...(s.versatz ? { versatz: s.versatz } : {}) } : {}), ...(s.passage ? { passage: s.passage, passage_rev: s.passage_rev, ...(s.gesendet ? { gesendet: true } : {}) } : {}), ...(s.take ? takeFeld(s.take) : {}), ...(s.tempo ? { tempo: s.tempo, tempo_info: s.tempoInfo || null } : {}) };
     if (s.kind === 'marker') {
       selections.push(view.isVersion ? { ...base, t: rel(s.t), frame: Math.round(rel(s.t) * view.fps), clock: clock(rel(s.t), view.fps) }
         : { ...base, clock: clock(s.t), t: s.t });
@@ -2512,7 +2531,7 @@ async function buildExport() {
     out.versionen.push({ version_id: v.version_id, export_id: v.export_id, sequenz: v.manifest.sequenz, datei: v.datei, fps: v.manifest.fps,
       timeline_fingerprint: v.manifest.timeline_fingerprint, importiert: new Date(v.imported).toISOString(),
       ereignisse: v.ctx.ereignisse || [], auftraege: BTV.auftraege(v.manifest, v.ctx.ereignisse || []),
-      dauer: v.dur, voiceover: voExport(v.ctx, VBASE), kommentare: x.selections, takes: x.takes, cuts: x.cuts, bewertungen: shotRatings(v) });
+      dauer: v.dur, voiceover: voExport(v.ctx, VBASE), sprechtext: stExport(v.ctx), kommentare: x.selections, takes: x.takes, cuts: x.cuts, bewertungen: shotRatings(v) });
   }
   // Stände zu Versionen, die auf diesem Gerät (noch) nicht importiert sind, unverändert mitgeben – nichts geht verloren
   for (const w of Object.values(ps.wartend || {})) { out.versionen.push(w); probleme.push(`${w.sequenz || w.version_id}: nur Stand, Version auf diesem Gerät nicht importiert`); }
@@ -2634,7 +2653,7 @@ async function importSels(arr, clipIdOf) {
       notes.push({ id: n.id, mime: n.mime, dur: n.dur, ...anhFelder(n), created: Date.parse(n.created) });
     }
     const base = { id: x.id, kind: x.kind, stars: x.stars || 0, text: x.text || '', notes, created: Date.parse(x.created), ...(x.tempo ? { tempo: x.tempo, tempoInfo: x.tempo_info || null } : {}) };
-    if (x.kind === 'marker') { list.push({ ...base, t: x.t, ...(x.shot ? { shot: x.shot } : {}), ...(x.cut ? { cut: true } : {}), ...(x.vo ? { vo: true, dauer: x.dauer } : {}), ...(x.take ? { take: x.take } : {}) }); continue; }
+    if (x.kind === 'marker') { list.push({ ...base, t: x.t, ...(x.shot ? { shot: x.shot } : {}), ...(x.cut ? { cut: true } : {}), ...(x.vo ? { vo: true, dauer: x.dauer, ...(x.passagen ? { passagen: x.passagen } : {}), ...(x.versatz ? { versatz: x.versatz } : {}) } : {}), ...(x.passage ? { passage: x.passage, passage_rev: x.passage_rev, ...(x.gesendet ? { gesendet: true } : {}) } : {}), ...(x.take ? { take: x.take } : {}) }); continue; }
     const cid = clipIdOf(x);
     if (cid) list.push({ ...base, clipId: cid, track: x.track, inT: x.in, outT: x.out, open: !!x.open });
     else skipped++;
@@ -2642,7 +2661,7 @@ async function importSels(arr, clipIdOf) {
   return { list, skipped };
 }
 const importTakes = (arr, base) => (arr || []).map((tk) => ({ id: tk.id, single: !!tk.single, start: base + tk.start, end: base + tk.end, created: Date.parse(tk.created) || Date.now(), cuts: tk.cuts.map((x) => base + x), ...(tk.cutCreated ? { cutCreated: tk.cutCreated } : {}) }));
-const keepView = (c) => ({ T: c.T, pps: c.pps, activeTrack: c.activeTrack });
+const keepView = (c) => ({ T: c.T, pps: c.pps, activeTrack: c.activeTrack, ...(c.sprechtext ? { sprechtext: c.sprechtext } : {}) });   // Sprechtext: die neuere Fassung gilt (Gerät oder Speicherdatei)
 // Versions-Kontext aus einem `versionen`-Eintrag (Zeiten dort = Sekunden ab Versionsbeginn)
 function ereignisseGueltig(evs, ver) {
   const shots = new Map(ver.manifest.shots.map((s) => [s.id, s]));
@@ -2657,7 +2676,7 @@ function ereignisseGueltig(evs, ver) {
 }
 async function ctxFromStand(v, ver, keep) {
   const { list } = await importSels((v.kommentare || []).map((x) => (x.kind === 'marker' ? { ...x, t: VBASE + x.t } : x)), () => 'v:' + ver.version_id);
-  return newCtx({ ...(keep || {}), selections: list, offsets: {}, takes: importTakes(v.takes, VBASE), ereignisse: ereignisseGueltig(v.ereignisse, ver), activeTrack: 'VERSION',
+  return newCtx({ ...(keep || {}), sprechtext: stNeuer(keep && keep.sprechtext, v.sprechtext), selections: list, offsets: {}, takes: importTakes(v.takes, VBASE), ereignisse: ereignisseGueltig(v.ereignisse, ver), activeTrack: 'VERSION',
     bewertungen: Object.fromEntries((v.bewertungen || []).map((b) => [b.shot, { wert: b.wert, t: Date.parse(b.t) || Date.now() }])) });
 }
 // Stand laden: erst den kompletten neuen Zustand vorbereiten, dann in einem Schritt übernehmen (F05).
@@ -4116,14 +4135,16 @@ async function bkQ(pid) { const q = await DB.get('state', bkQKey(pid)).catch(() 
 async function bkQSet(pid, q) { if (q.length) await DB.put('state', q, bkQKey(pid)); else await DB.del('state', bkQKey(pid)).catch(() => {}); }
 let bkLaeuft = Promise.resolve();
 function bkSerial(fn) { const p = bkLaeuft.then(fn, fn); bkLaeuft = p.catch(() => {}); return p; } // Übertragungen nacheinander
-async function bkSend(silent, fertig, musikBitte = true, abschluss = null) {
+async function bkSend(silent, fertig, musikBitte = true, abschluss = null, textZuerst = null) {
   if (rec || recStarting) { if (!silent) toast('Erst die Sprachnotiz beenden'); return; }
   const proj = S.proj, pid = await projPid(proj), link = await bkLink(pid);
   if (!link) return;
   if (!silent) { stopPlay(); $('btnSend').textContent = 'Senden …'; }
   const gen = S.ps.gen || 0;
+  if (fertig) stGesendet(textZuerst);
   const data = await buildExport(); // ohne Diagnose-Log (Astra F03)
   if (fertig) { data.fertig = true; data.fertig_zeit = new Date().toISOString(); data.musik_bitte = !!musikBitte; }   // nur dieser Stand löst bei Blue Tacit die Musik aus
+  if (S.ps.textZuerst != null) data.text_zuerst = S.ps.textZuerst;   // v5.11: Stimme/Text erst im Chat bearbeiten, noch nicht in den Schnitt
   if (abschluss) data.abschluss = { ...abschluss, zeit: new Date().toISOString() };   // v4.9v: Projekt abschließen → Final-Dateien + OneDrive-Link
   const notes = bkNotizenAuslagern(data);
   const body = JSON.stringify(data);
@@ -4209,18 +4230,19 @@ async function bkSendenFragen() {
   // Link-Angaben frisch holen (Gruppe, v4.9z: „Musik schon da“) – offline gilt der zuletzt gemerkte Stand
   try {
     const r = await (await fetch(`${link.url}/v1/link?k=${encodeURIComponent(link.key)}`)).json();
-    if (r && r.ok) { link.team = !!r.rohmaterial; link.musik_da = !!r.musik_da; await DB.put('state', link, '__bk__' + pid); }
+    if (r && r.ok) { link.team = !!r.rohmaterial; link.musik_da = !!r.musik_da; link.gruppe = r.gruppe; await DB.put('state', link, '__bk__' + pid); }
   } catch { /* offline */ }
   if (link.abgeschlossen || (S.ps && S.ps.abgeschlossen)) return abgeschlossenFenster(link);
+  if (S.ps) await Promise.all(S.ps.versions.map((v) => stHolen(v)));   // v5.11: nie zu einer veralteten Textfassung senden
   const hatVersion = !!(S.ps && S.ps.versions.length);
   const abschlussKnopf = hatVersion ? `<button id="bsAbschluss" class="pn-rec" style="background:var(--panel2)">🏁 Projekt abschließen – Endergebnis passt</button>` : '';
   if (!link.team) {   // Kunden: wie bisher direkt senden – mit Version zusätzlich „Projekt abschließen“ (v4.9v)
     if (!hatVersion) return bkSend(false);
-    modal(`<h2>An Blue Tacit senden</h2>
+    modal(`<h2>An Blue Tacit senden</h2>${stSendeHtml(link)}
       <button id="bsFeedback" class="gold pn-rec">Feedback senden</button>${abschlussKnopf}
       <p class="hint">„Projekt abschließen“ nur tippen, wenn das Video so fertig ist. Dann wählst du, wofür du es brauchst, und bekommst die fertige Datei als OneDrive-Link.</p>
       <div class="row"><span class="grow"></span><button onclick="closeModal()">Abbrechen</button></div>`, (b) => {
-      b.querySelector('#bsFeedback').onclick = () => { closeModal(); bkSend(false, true, false); };   // v5.8: ausdrücklich = fertig → Blue Tacit setzt um (Freigabe von Hand)
+      b.querySelector('#bsFeedback').onclick = () => { const tz = stSendeWert(b); closeModal(); bkSend(false, true, false, null, tz); };   // v5.8: ausdrücklich = fertig → Blue Tacit setzt um (Freigabe von Hand)
       b.querySelector('#bsAbschluss').onclick = () => abschlussFenster();
     });
     return;
@@ -4233,7 +4255,7 @@ async function bkSendenFragen() {
   const fertigTxt = musikDa ? '✅ Sichtung fertig' : '✅ Sichtung fertig – Musik bitte';
   modal(`<h2>An Blue Tacit senden</h2>
     <p class="hint">Deine Arbeit wird auf dem iPad <b>automatisch gespeichert</b> – auch wenn es sich sperrt oder die App zugeht. Ein
-    Zwischenstand ist nur eine zusätzliche Sicherung.</p>
+    Zwischenstand ist nur eine zusätzliche Sicherung.</p>${stSendeHtml(link)}
     <button id="bsZwischen" class="pn-rec" style="background:var(--panel2)">Zwischenstand sichern</button>
     <button id="bsFertig" class="gold pn-rec">${fertigTxt}</button>${abschlussKnopf}
     <p class="hint">„Sichtung fertig“ erst tippen, wenn du alles durchgesehen und deine Projektnotizen aufgenommen hast. ${musikDa
@@ -4241,7 +4263,7 @@ async function bkSendenFragen() {
       ? ' „Projekt abschließen“ = das Video ist fertig: du wählst, wofür du es brauchst, und bekommst die Datei als OneDrive-Link.' : ''}</p>
     <div class="row"><span class="grow"></span><button onclick="closeModal()">Abbrechen</button></div>`, (b) => {
     b.querySelector('#bsZwischen').onclick = () => { closeModal(); log('senden-zwischen', {}); bkSend(false); };
-    b.querySelector('#bsFertig').onclick = () => { closeModal(); log('senden-fertig', { musik: !musikDa }); bkSend(false, true, !musikDa); };
+    b.querySelector('#bsFertig').onclick = () => { const tz = stSendeWert(b); closeModal(); log('senden-fertig', { musik: !musikDa, text: tz }); bkSend(false, true, !musikDa, null, tz); };
     if (hatVersion) b.querySelector('#bsAbschluss').onclick = () => abschlussFenster();
   });
 }
@@ -4449,6 +4471,7 @@ $('btnSend').onclick = () => bkSendenFragen();
 /* ---------- Start ---------- */
 (async () => {
   await DB.open(); DB.gestartet = true;
+  if (document.readyState === 'loading') await new Promise((r) => document.addEventListener('DOMContentLoaded', r, { once: true }));   // v5.11: erst starten, wenn voiceover.js/sprechtext.js da sind (langsames Netz: „VO is not defined“)
   const oldLog = await DB.get('state', '__log__').catch(() => null);
   if (oldLog && oldLog.length) LOG.unshift(...oldLog.slice(-LOG_MAX + 50));
   log('app-start', { v: APP_VERSION, ua: navigator.userAgent.slice(0, 120), standalone: !!navigator.standalone || matchMedia('(display-mode: standalone)').matches });

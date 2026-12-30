@@ -15,16 +15,18 @@ const median = (a) => { const b = [...a].sort((x, y) => x - y); return b.length 
 function voAbschnitte(c = S.state) {
   let out = [];
   for (const s of voListe(c).sort((x, y) => x.created - y.created)) {
-    const a = s.t, b = s.t + s.dauer;
-    out = out.flatMap((o) => (o.b <= a || o.a >= b ? [o] : [...(o.a < a ? [{ ...o, b: a }] : []), ...(o.b > b ? [{ ...o, a: b }] : [])]));
-    out.push({ s, a, b });
+    for (const { a, b, ab, id } of stStuecke(s, c)) {   // v5.11: mit Sprechtext nur Stücke, die zum jetzigen Text gehören
+      out = out.flatMap((o) => (o.b <= a || o.a >= b ? [o] : [...(o.a < a ? [{ ...o, b: a }] : []), ...(o.b > b ? [{ ...o, a: b, ab: o.ab + b - o.a }] : [])]));
+      out.push({ s, a, b, ab, id });
+    }
   }
-  return out.filter((o) => o.b - o.a > 0.04).sort((x, y) => x.a - y.a).map((o) => ({ ...o, n: o.s.notes[0], ab: o.s.notes[0].vor + o.a - o.s.t }));
+  if (stText(c)) out = out.map((o) => (o.a < VBASE ? { ...o, a: VBASE, ab: o.ab + VBASE - o.a } : o));   // verschobene Passage: nicht vor den Filmanfang
+  return out.filter((o) => o.b - o.a > 0.04).sort((x, y) => x.a - y.a).map((o) => ({ ...o, n: o.s.notes[0] }));
 }
 
 /* ----- Aufnahme ----- */
 let voTipp = 0;
-async function voKnopf(ersetzt) {
+async function voKnopf(ersetzt, passage = null) {
   if (performance.now() - voTipp < 600) return;   // Doppeltipp
   voTipp = performance.now();
   if (VO) { voStopp(); return; }
@@ -48,7 +50,7 @@ async function voKnopf(ersetzt) {
     log('mikro-fehler', { name: e.name, msg: e.message, vo: true }); toast('Kein Mikrofonzugriff – in den Einstellungen erlauben'); return;
   }
   const ziel = { pid: S.proj.id, ctx: S.state }, chunks = [];
-  const v = VO = { t: T, r, start: 0, proben: [], ende: T, halt: 0 };
+  const v = VO = { t: T, r, start: 0, proben: [], ende: T, halt: 0, passage };
   r.ondataavailable = (e) => e.data.size && chunks.push(e.data);
   r.onstart = () => { v.start = performance.now(); };
   r.onstop = () => voFertig(v, stream, new Blob(chunks, { type: r.mimeType || mime || 'audio/mp4' }), ziel, ersetzt);
@@ -93,6 +95,7 @@ function voStopp() {
 }
 async function voFertig(v, ...rest) {   // Senden/Speichern bleibt gesperrt, bis die Aufnahme wirklich gesichert ist
   try { await voSichern(v, ...rest); } finally { if (rec === v.r) rec = null; }
+  stNachholen(); stHolen();   // v5.11: während der Aufnahme eingetroffene Textfassung
 }
 async function voSichern(v, stream, blob, ziel, ersetzt) {
   clearInterval(v.uhr); stream.getTracks().forEach((x) => x.stop());
@@ -102,18 +105,23 @@ async function voSichern(v, stream, blob, ziel, ersetzt) {
   if (S.playing) stopPlay();
   const t0 = median(v.proben), dauer = +(v.ende - v.t).toFixed(3);
   if (t0 == null || dauer < 0.3 || !blob.size) { log('vo-verworfen', { dauer }); toast('Abgebrochen – nichts aufgenommen'); S.T = v.t; showFrame(true); requestDraw(); return; }
+  if (v.passage && stZuKurz(ziel.ctx, v.passage, dauer)) { log('vo-zu-kurz', { dauer }); toast('Zu kurz für diese Passage – nicht gespeichert, nichts ersetzt', 4000); S.T = v.t; showFrame(true); requestDraw(); return; }
   const streu = Math.max(...v.proben.map((x) => Math.abs(x - t0)));
   const n = { id: uid(), mime: blob.type, dur: (performance.now() - v.start) / 1000, art: 'vo', vor: +(v.t - t0).toFixed(3), created: Date.now() };
   try { await DB.put('notes', blob, n.id); } catch (e) { log('vo-speicher-fehler', { msg: String(e && e.message) }); toast('Aufnahme konnte nicht gespeichert werden (Speicher voll?)', 5000); return; }
   if (!S.proj || S.proj.id !== ziel.pid) { log('vo-projekt-gewechselt'); toast('Projekt gewechselt – Voice-over nicht übernommen', 4000); return; }
   // gleicher Beginn = Ersatz (auch wenn die neue Aufnahme kürzer ist); ↶ holt die alte zurück
-  const weg = ziel.ctx.selections.filter((q) => q.id === ersetzt || (q.vo && Math.abs(q.t - v.t) < 0.3));
-  const m = { id: uid(), kind: 'marker', vo: true, t: v.t, dauer, stars: 0, text: weg.map((q) => q.text).filter(Boolean).join(' · '), notes: [n], created: Date.now() };
+  const passagen = stVerknuepfen(ziel.ctx, v.t, dauer, n.vor, v.passage), mitText = stPassagen(ziel.ctx).length > 0;   // v5.11: welche Passagen sind damit gesprochen?
+  const weg = ziel.ctx.selections.filter((q) => (q.id === ersetzt || (q.vo && Math.abs(q.t - v.t) < 0.3))
+    && (!mitText || (stLinks(q, ziel.ctx).length && stLinks(q, ziel.ctx).every((l) => passagen.some((x) => x.id === l.id)))));   // deckt die alte noch andere Passagen ab oder ist nicht zugeordnet, bleibt sie
+  const m = { id: uid(), kind: 'marker', vo: true, t: v.t, dauer, stars: 0, text: weg.map((q) => q.text).filter(Boolean).join(' · '), notes: [n], created: Date.now(), ...(passagen.length ? { passagen } : {}) };
   ziel.ctx.selections = ziel.ctx.selections.filter((q) => !weg.includes(q)); ziel.ctx.selections.push(m);
   log('vo-ende', { dauer, vor: n.vor, streuung: +streu.toFixed(3), kb: Math.round(blob.size / 1024) });
   if (streu > 0.25) toast('Das Video hat beim Aufnehmen geruckelt – bitte einmal anhören', 4500);
+  else if (v.passage && dauer < 0.6 * ((p) => (p ? p.ende - p.start : 0))(stPassagen(ziel.ctx).find((p) => p.id === v.passage))) toast('Deutlich kürzer als die Passage – bitte anhören. ↶ holt die alte Aufnahme zurück', 5000);
+  else if (mitText && !passagen.length) toast('Gespeichert, gehört aber zu keiner Passage – kommt nicht in den Schnitt', 5000);
   else toast('🔴 Voice-over gespeichert – ▶ Anhören', 2500);
-  if (S.state === ziel.ctx) { S.curSel = m; S.T = m.t; showFrame(true); }
+  if (S.state === ziel.ctx) { S.curSel = v.passage ? null : m; S.curPass = v.passage; S.T = m.t; showFrame(true); }   // Passage: Karte bleibt offen
   changed();
 }
 
@@ -151,24 +159,29 @@ function voTick(springt) {     // aus playTick
   voSpielt = { id: o.n.id, a: o.a, q, pos: soll, seit: voCtx.currentTime };
   video.volume = 0.3;   // Musik leiser unter der Stimme (iPad ignoriert das – dort läuft sie normal weiter)
 }
-function voAnhoeren(s) { jumpTo(s); S.T = Math.max(S.clips[0].s, s.t - 1); showFrame(true); lastToggle = 0; play(); clearInterval(selStop); selStop = setInterval(() => { if (!S.playing || S.T >= s.t + s.dauer + 0.3) { clearInterval(selStop); stopPlay(); } }, 30); }
+function voAnhoeren(s) { jumpTo(s); const st = stStuecke(s), t0 = st.length ? st[0].a : s.t, t1 = st.length ? st[st.length - 1].b : s.t + s.dauer; S.T = Math.max(S.clips[0].s, t0 - 1); showFrame(true); lastToggle = 0; play(); clearInterval(selStop); selStop = setInterval(() => { if (!S.playing || S.T >= t1 + 0.3) { clearInterval(selStop); stopPlay(); } }, 30); }
 
 /* ----- Karte in der Seitenleiste, Balken in der Zeitleiste, Export ----- */
 function voKarte(box, s) {
+  const raus = !stStuecke(s).length;   // v5.11
   box.innerHTML = `<div class="card-title"><span class="dot" style="background:#ff453a"></span><span style="flex:1">Voice-over · ${durTxt(s.dauer)}</span>
       <button class="ghost danger" data-v="del" title="Voice-over löschen">🗑</button></div>
     <div class="card-row"><span class="val">${clock(s.t)} – ${clock(s.t + s.dauer)}</span></div>
     <div class="card-row vo-knoepfe"><button data-v="play" class="primary">▶ Anhören</button><button data-v="neu"><span class="vo-punkt"></span> Neu aufnehmen</button></div>
     <div class="card-row"><span class="lbl">Lage</span><button data-v="-">◂ früher</button><button data-v="+">später ▸</button></div>
     <div class="txt-anh"><input type="text" id="selText" placeholder="Hinweis zum Voice-over (optional)" value="${esc(s.text)}"></div>
-    <div class="hint">Kommt nach dem Senden so in den Schnitt. Eine neue Aufnahme an derselben Stelle ersetzt die alte.</div>`;
+    <div class="hint${raus ? ' st-warn' : ''}">${raus ? 'Kommt <b>nicht</b> in den Schnitt: Der Sprechtext wurde geändert, oder die Aufnahme gehört zu keiner Passage.' : 'Kommt nach dem Senden so in den Schnitt.'} Eine neue Aufnahme an derselben Stelle ersetzt die alte.</div>`;
   const ti = box.querySelector('#selText'); ti.oninput = () => { s.text = ti.value; save(); }; ti.onchange = () => changed();
   box.querySelectorAll('[data-v]').forEach((b) => b.onclick = () => {
     const k = b.dataset.v;
     if (VO) return;
     if (k === 'del') return deleteSel(s);
     if (k === 'play') return voAnhoeren(s);
-    if (k === 'neu') { stopPlay(); S.T = s.t; return voKnopf(s.id); }
+    if (k === 'neu') {   // v5.11: die Passage kann inzwischen woanders liegen
+      const P = stPassagen().filter((p) => stLinks(s).some((l) => l.id === p.id));
+      stopPlay(); S.T = P.length ? P[0].a : s.t; return voKnopf(s.id, P.length === 1 ? P[0].id : null);
+    }
+    if (stText() && stLinks(s).length) { stopPlay(); s.versatz = +((s.versatz || 0) + (k === '+' ? 0.1 : -0.1)).toFixed(1); S.T = voPos(s); showFrame(true); return changed(); }   // v5.11: Lage folgt der Passage
     stopPlay(); s.t = clamp(s.t + (k === '+' ? 0.1 : -0.1), S.clips[0].s, S.clips[0].s + S.clips[0].dur - 0.1); S.T = s.t; showFrame(true); changed();
   });
 }
@@ -179,7 +192,7 @@ function voBalken(s, x0, x1, y, h, cur, w) {
   if (b - a > 74) { ctx.fillStyle = '#fff'; ctx.font = '700 11px sans-serif'; ctx.fillText('Voice-over', a + 6, y + h / 2 + 4); }
 }
 // für den Schnitt: gültige Abschnitte in Sekunden ab Versionsbeginn
-const voExport = (c, base) => voAbschnitte(c).map((o) => ({ kommentar: o.s.id, notiz: o.n.id, start: +(o.a - base).toFixed(3), ende: +(o.b - base).toFixed(3), quelle_ab: +o.ab.toFixed(3) }));
+const voExport = (c, base) => voAbschnitte(c).map((o) => ({ kommentar: o.s.id, notiz: o.n.id, start: +(o.a - base).toFixed(3), ende: +(o.b - base).toFixed(3), quelle_ab: +o.ab.toFixed(3), ...(o.id ? { passage: o.id } : {}) }));
 
 $('voStopp').onclick = () => voStopp();
 $('voTon').onclick = () => { voMithoeren = !voMithoeren; try { localStorage.setItem('voMithoeren', voMithoeren ? '1' : '0'); } catch { /* egal */ } if (VO) video.muted = !voMithoeren; voTonZeigen(); };

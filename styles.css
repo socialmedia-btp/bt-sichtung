@@ -528,3 +528,34 @@ body.fs .vo-bar { left: calc(10px + var(--safe-l)); top: calc(70px + max(10px, v
   body.ist-version:not(.fs) .transport .rec, body.ist-version:not(.fs) .transport .vo-btn { min-width: 56px; min-height: 58px; margin-left: 4px; }
   body.ist-version:not(.fs) .transport .sep { display: none; }
 }
+
+/* v5.11 (Robert 30.12.): Sprechtext + Teleprompter */
+.st-pult { position: absolute; left: 50%; top: 12px; transform: translateX(-50%); z-index: 7; width: min(720px, calc(100% - 24px)); padding: 8px 16px 14px; border-radius: 16px;
+  background: rgba(12,12,14,0.78); color: #fff; pointer-events: none; text-align: center; }
+.st-pult.zu { width: auto; padding: 0; background: none; left: auto; right: 12px; transform: none; }
+.st-pult button { pointer-events: auto; touch-action: manipulation; min-width: 44px; min-height: 44px; padding: 4px 10px; border-radius: 12px; background: rgba(255,255,255,0.14); color: #fff; }
+.st-kopf { display: flex; align-items: center; gap: 10px; font-size: 14px; color: #c8c8ce; font-variant-numeric: tabular-nums; }
+.st-jetzt { font-size: 28px; line-height: 1.3; font-weight: 700; margin-top: 4px; }
+.st-pult.g0 .st-jetzt { font-size: 21px; } .st-pult.g2 .st-jetzt { font-size: 38px; }
+.st-jetzt.vor { opacity: .75; } .st-jetzt .an { color: #f2c14e; } .st-jetzt.drueber, .st-jetzt.drueber .an { color: #ff9f0a; }
+.st-dann { margin-top: 8px; font-size: 15px; color: #a8a8b0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+body.fs .st-pult { top: calc(64px + max(10px, var(--safe-t))); }
+/* beim Aufnehmen: Platz für die Aufnahmeleiste links; 3-2-1 bleibt unter dem Text lesbar */
+@media (min-width: 701px) { body.vo-an .st-pult:not(.zu) { width: min(640px, calc(100% - 420px)); min-width: 320px; } }
+@media (max-width: 700px) { .st-jetzt { font-size: 21px; } .st-pult.g0 .st-jetzt { font-size: 17px; } .st-pult.g2 .st-jetzt { font-size: 27px; } .st-dann { display: none; } }
+.st-text { font-size: 17px; line-height: 1.4; white-space: pre-line; margin: 6px 0 10px; }
+.st-item .l1 { white-space: normal; }
+.st-haken { display: flex; gap: 12px; align-items: center; text-align: left; margin: 10px 0; padding: 12px; border: 1px solid var(--line); border-radius: 12px; }
+.st-haken input { width: 26px; height: 26px; flex: none; }
+/* Handy hochkant: beim Aufnehmen steht der Text unter dem Bild, sonst läge die Aufnahmeleiste darüber */
+@media (max-width: 700px) and (orientation: portrait) {
+  body.vo-an .st-pult:not(.zu) { position: fixed; top: auto; bottom: calc(180px + var(--safe-b)); width: calc(100% - 24px); background: rgba(12,12,14,0.95); z-index: 9; }
+  body.vo-an.fs .st-pult:not(.zu) { bottom: calc(250px + var(--safe-b)); }
+}
+.st-jetzt { max-height: 38vh; overflow: hidden; position: relative; }
+@media (orientation: landscape) and (max-height: 500px) { .st-jetzt { max-height: 42vh; } }
+.st-warn { color: #ff9f0a; }
+/* Handy quer im Vollbild: beim Aufnehmen Zeitleiste und Knöpfe ausblenden, sonst liegen sie über Text und „Fertig“ */
+@media (orientation: landscape) and (max-height: 500px) {
+  body.vo-an.fs .tl-wrap, body.vo-an.fs .seq-wrap, body.vo-an.fs .tc, body.vo-an.fs .fs-mini, body.vo-an.fs .transport { opacity: 0 !important; visibility: hidden; pointer-events: none; }
+}
