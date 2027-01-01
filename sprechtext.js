@@ -143,6 +143,7 @@ function stKarte(box, p) {
     <div class="st-text">${esc(p.text)}</div>
     <div class="card-row vo-knoepfe"><button data-p="rec" class="${st === 'ok' ? '' : 'primary'}"><span class="vo-punkt"></span> ${st === 'offen' ? 'Einsprechen' : 'Neu einsprechen'}</button>${st === 'ok' ? '<button data-p="play">▶ Anhören</button>' : ''}</div>
     ${lang > 0.3 ? `<div class="hint st-warn">Die Aufnahme ragt ${lang.toFixed(1).replace('.', ',')} s in Passage ${p.nr + 1} und wird dort abgeschnitten.</div>` : ''}
+    ${x && x.s.notes.length ? voUeberHinweis(voUeber(stStuecke(x.s).filter((o) => o.id === p.id))) : ''}
     ${p.drin && x ? '<div class="hint">In der Vorschau hörst du auch die alte Stimme – sie steckt noch im Ton dieser Version und fliegt im Schnitt raus.</div>' : ''}
     <div class="txt-anh"><input type="text" id="stKomm" placeholder="Feedback: Wortlaut, Timing, anderes Bild …" value="${esc((m || {}).text || '')}"></div>
     <div class="notes">${notizZeilen((m || {}).notes || [], (i) => `data-pn="${i}"`, (i) => `data-dn="${i}"`)}
@@ -158,8 +159,9 @@ function stKarte(box, p) {
   box.querySelectorAll('[data-dn]').forEach((b) => b.onclick = () => { const q = stKommentar(p.id); q.notes = q.notes.filter((_, i) => i !== +b.dataset.dn); if (!q.text && !q.notes.length) S.state.selections = sels().filter((y) => y !== q); changed(); });
 }
 function stAnhoeren(p) {
+  const x = stAufnahme(p), ende = Math.max(p.b, ...(x ? stStuecke(x.s).filter((o) => o.id === p.id).map((o) => o.b) : []));   // v5.12: bis die Stimme zu Ende ist
   stopPlay(); S.T = Math.max(S.clips[0].s, p.a - 1); showFrame(true); lastToggle = 0; play(); clearInterval(selStop);
-  selStop = setInterval(() => { if (!S.playing || S.T >= p.b + 0.5) { clearInterval(selStop); stopPlay(); } }, 30);
+  selStop = setInterval(() => { if (!S.playing || S.T >= ende + 0.5) { clearInterval(selStop); stopPlay(); } }, 30);
 }
 
 /* ----- Teleprompter über dem Bild ----- */
@@ -177,8 +179,8 @@ function stPult() {
     const f = clamp((S.T - p.a) / (p.b - p.a), 0, 1), worte = p.text.split(/(\s+)/), ges = p.text.replace(/\s/g, '').length || 1;
     let bis = 0;
     const text = worte.map((w) => { if (!w.trim()) return w.includes('\n') ? '<br>' : ' '; const an = f > 0 && bis / ges < f; bis += w.length; return `<span class="${an ? 'an' : ''}">${esc(w)}</span>`; }).join('');
-    const vor = p.a - S.T, n = P[i + 1], drueber = S.T > p.b;
-    html = `<div class="st-kopf"><b>${p.nr}/${P.length}</b><span>${vor > 0.05 ? 'in ' + vor.toFixed(1).replace('.', ',') + ' s' : drueber ? 'Zeit ist um' : 'noch ' + (p.b - S.T).toFixed(1).replace('.', ',') + ' s'}</span>
+    const vor = p.a - S.T, n = P[i + 1], drueber = S.T > p.b || (VO && voEnde);
+    html = `<div class="st-kopf"><b>${p.nr}/${P.length}</b><span>${VO && voEnde ? 'Film zu Ende, sprich ruhig weiter' : vor > 0.05 ? 'in ' + vor.toFixed(1).replace('.', ',') + ' s' : drueber ? 'Zeit ist um' : 'noch ' + (p.b - S.T).toFixed(1).replace('.', ',') + ' s'}</span>
       <span class="grow"></span><button data-st="aa" title="Schriftgröße">Aa</button><button data-st="zu" title="Ausblenden">–</button></div>
       <div class="st-jetzt${vor > 0.05 ? ' vor' : ''}${drueber ? ' drueber' : ''}">${text}</div>${n ? `<div class="st-dann">${esc(stZeile(n.text))}</div>` : ''}`;
   }

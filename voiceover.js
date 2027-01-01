@@ -8,6 +8,14 @@ const VO_VORLAUF = 3;
 let VO = null;                    // laufende Aufnahme {t, ab, r, start, proben, dest, ersetzt}
 let voCtx = null, voSpielt = null; const voPuffer = new Map();
 let voMithoeren = false; try { voMithoeren = localStorage.getItem('voMithoeren') === '1'; } catch { /* egal */ }
+// v5.12 (Lena 01.01.): Der Film ist zu Ende, die Stimme noch nicht → letztes Bild bleibt stehen, S.playing bleibt an (jeder Stopp wirkt wie sonst).
+// Aufnahme läuft bis „Fertig“ weiter, beim Anhören klingt der Überhang aus. {T: Abspielzeiger, bis: Ende laut performance.now()}
+let voEnde = null;
+const VO_MAX_UEBER = 600;         // nur gegen vergessene Aufnahmen: 10 min nach dem Filmende sichern
+const voJetzt = (v) => median(v.proben) + (performance.now() - v.start) / 1000;
+const voFilmende = () => S.clips[0].s + S.clips[0].dur;
+const voUeber = (st) => Math.max(0, ...st.map((o) => o.b - voFilmende()));
+const voUeberHinweis = (x) => (x > 0.3 ? `<div class="hint">Läuft ${x.toFixed(1).replace('.', ',')} s über das Filmende hinaus. Im Schnitt wird der Film dafür verlängert.</div>` : '');
 const voListe = (c = S.state) => ((c && c.selections) || []).filter((s) => s.vo && s.notes.length);
 const median = (a) => { const b = [...a].sort((x, y) => x - y); return b.length ? b[b.length >> 1] : null; };
 
@@ -49,7 +57,7 @@ async function voKnopf(ersetzt, passage = null) {
     recStarting = false; if (stream) stream.getTracks().forEach((x) => x.stop());
     log('mikro-fehler', { name: e.name, msg: e.message, vo: true }); toast('Kein Mikrofonzugriff – in den Einstellungen erlauben'); return;
   }
-  const ziel = { pid: S.proj.id, ctx: S.state }, chunks = [];
+  const ziel = { pid: S.proj.id, ctx: S.state, ende: voFilmende() }, chunks = [];
   const v = VO = { t: T, r, start: 0, proben: [], ende: T, halt: 0, passage };
   r.ondataavailable = (e) => e.data.size && chunks.push(e.data);
   r.onstart = () => { v.start = performance.now(); };
@@ -80,15 +88,29 @@ function voProbe(springt) {   // springt = echter Sprung laut playTick (iOS läs
   if (video.currentTime !== VO.letzte) { VO.letzte = video.currentTime; VO.proben.push(pos - (performance.now() - VO.start) / 1000); }
   VO.ende = Math.max(VO.ende, pos);
 }
+// aus playTick am Filmende: true = es geht ohne Bild weiter
+function voAmEnde() {
+  const jetzt = performance.now(), rest = VO ? (VO.proben.length && !VO.stoppt ? VO_MAX_UEBER : 0) : voSpielt ? voSpielt.ende - voCtx.currentTime : 0;
+  if (rest < 0.05) return false;
+  voEnde = { T: S.T, bis: jetzt + (VO ? rest : rest + 10) * 1000 };   // Anhören endet nach der Audio-Uhr, +10 s nur falls die hängt
+  video.pause(); vTempo.pause(); log('vo-filmende', { aufnahme: !!VO, rest: +rest.toFixed(2) });
+  return true;
+}
+function voEndeTick() {
+  if (VO) VO.ende = Math.max(VO.ende, voJetzt(VO));
+  if ((!VO && (!voSpielt || voCtx.currentTime >= voSpielt.ende)) || performance.now() >= voEnde.bis || Math.abs(S.T - voEnde.T) > 0.05) stopPlay();   // ausgeklungen oder woandershin gespult
+  requestDraw();
+}
 function voAnzeige(v, rest) {
   const bis = rest > 0 ? v.t - S.T + rest : v.t - S.T, el = $('countdown'), vor = bis > 0.02;
   el.classList.toggle('hidden', !vor); if (vor) el.textContent = Math.min(VO_VORLAUF, Math.ceil(bis));
   document.body.classList.toggle('vo-live', !vor);
-  $('voZeit').textContent = vor ? 'Gleich los …' : `Aufnahme ${(S.T - v.t).toFixed(1).replace('.', ',')} s`;
+  $('voZeit').textContent = vor ? 'Gleich los …' : `${voEnde ? 'Läuft weiter' : 'Aufnahme'} ${((voEnde ? v.ende : S.T) - v.t).toFixed(1).replace('.', ',')} s`;
   requestDraw();
 }
 function voStopp() {
   const v = VO; if (!v || v.stoppt) return;
+  if (voEnde) v.ende = Math.max(v.ende, voJetzt(v));
   v.stoppt = true; clearInterval(v.uhr); voTipp = lastToggle = performance.now();
   if (S.playing) stopPlay();
   try { if (v.r.state !== 'inactive') v.r.stop(); } catch (e) { log('vo-stopp-fehler', { name: e.name }); }
@@ -106,7 +128,7 @@ async function voSichern(v, stream, blob, ziel, ersetzt) {
   const t0 = median(v.proben), dauer = +(v.ende - v.t).toFixed(3);
   if (t0 == null || dauer < 0.3 || !blob.size) { log('vo-verworfen', { dauer }); toast('Abgebrochen – nichts aufgenommen'); S.T = v.t; showFrame(true); requestDraw(); return; }
   if (v.passage && stZuKurz(ziel.ctx, v.passage, dauer)) { log('vo-zu-kurz', { dauer }); toast('Zu kurz für diese Passage – nicht gespeichert, nichts ersetzt', 4000); S.T = v.t; showFrame(true); requestDraw(); return; }
-  const streu = Math.max(...v.proben.map((x) => Math.abs(x - t0)));
+  const ueber = v.ende - ziel.ende, streu = Math.max(...v.proben.map((x) => Math.abs(x - t0)));
   const n = { id: uid(), mime: blob.type, dur: (performance.now() - v.start) / 1000, art: 'vo', vor: +(v.t - t0).toFixed(3), created: Date.now() };
   try { await DB.put('notes', blob, n.id); } catch (e) { log('vo-speicher-fehler', { msg: String(e && e.message) }); toast('Aufnahme konnte nicht gespeichert werden (Speicher voll?)', 5000); return; }
   if (!S.proj || S.proj.id !== ziel.pid) { log('vo-projekt-gewechselt'); toast('Projekt gewechselt – Voice-over nicht übernommen', 4000); return; }
@@ -120,7 +142,7 @@ async function voSichern(v, stream, blob, ziel, ersetzt) {
   if (streu > 0.25) toast('Das Video hat beim Aufnehmen geruckelt – bitte einmal anhören', 4500);
   else if (v.passage && dauer < 0.6 * ((p) => (p ? p.ende - p.start : 0))(stPassagen(ziel.ctx).find((p) => p.id === v.passage))) toast('Deutlich kürzer als die Passage – bitte anhören. ↶ holt die alte Aufnahme zurück', 5000);
   else if (mitText && !passagen.length) toast('Gespeichert, gehört aber zu keiner Passage – kommt nicht in den Schnitt', 5000);
-  else toast('🔴 Voice-over gespeichert – ▶ Anhören', 2500);
+  else toast('🔴 Voice-over gespeichert – ▶ Anhören' + (ueber > 0.3 ? ` · ${ueber.toFixed(1).replace('.', ',')} s länger als der Film` : ''), ueber > 0.3 ? 4000 : 2500);
   if (S.state === ziel.ctx) { S.curSel = v.passage ? null : m; S.curPass = v.passage; S.T = m.t; showFrame(true); }   // Passage: Karte bleibt offen
   changed();
 }
@@ -156,7 +178,7 @@ function voTick(springt) {     // aus playTick
   voStille();
   const q = voCtx.createBufferSource(), g = voCtx.createGain(); q.buffer = p.buf; g.gain.value = p.laut; q.connect(g); g.connect(voCtx.destination);
   q.start(0, Math.max(0, soll), o.b - S.T);
-  voSpielt = { id: o.n.id, a: o.a, q, pos: soll, seit: voCtx.currentTime };
+  voSpielt = { id: o.n.id, a: o.a, q, pos: soll, seit: voCtx.currentTime, ende: voCtx.currentTime + o.b - S.T };
   video.volume = 0.3;   // Musik leiser unter der Stimme (iPad ignoriert das – dort läuft sie normal weiter)
 }
 function voAnhoeren(s) { jumpTo(s); const st = stStuecke(s), t0 = st.length ? st[0].a : s.t, t1 = st.length ? st[st.length - 1].b : s.t + s.dauer; S.T = Math.max(S.clips[0].s, t0 - 1); showFrame(true); lastToggle = 0; play(); clearInterval(selStop); selStop = setInterval(() => { if (!S.playing || S.T >= t1 + 0.3) { clearInterval(selStop); stopPlay(); } }, 30); }
@@ -169,6 +191,7 @@ function voKarte(box, s) {
     <div class="card-row"><span class="val">${clock(s.t)} – ${clock(s.t + s.dauer)}</span></div>
     <div class="card-row vo-knoepfe"><button data-v="play" class="primary">▶ Anhören</button><button data-v="neu"><span class="vo-punkt"></span> Neu aufnehmen</button></div>
     <div class="card-row"><span class="lbl">Lage</span><button data-v="-">◂ früher</button><button data-v="+">später ▸</button></div>
+    ${voUeberHinweis(voUeber(stStuecke(s)))}
     <div class="txt-anh"><input type="text" id="selText" placeholder="Hinweis zum Voice-over (optional)" value="${esc(s.text)}"></div>
     <div class="hint${raus ? ' st-warn' : ''}">${raus ? 'Kommt <b>nicht</b> in den Schnitt: Der Sprechtext wurde geändert, oder die Aufnahme gehört zu keiner Passage.' : 'Kommt nach dem Senden so in den Schnitt.'} Eine neue Aufnahme an derselben Stelle ersetzt die alte.</div>`;
   const ti = box.querySelector('#selText'); ti.oninput = () => { s.text = ti.value; save(); }; ti.onchange = () => changed();
@@ -191,8 +214,9 @@ function voBalken(s, x0, x1, y, h, cur, w) {
   if (cur) { ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.stroke(); }
   if (b - a > 74) { ctx.fillStyle = '#fff'; ctx.font = '700 11px sans-serif'; ctx.fillText('Voice-over', a + 6, y + h / 2 + 4); }
 }
-// für den Schnitt: gültige Abschnitte in Sekunden ab Versionsbeginn
-const voExport = (c, base) => voAbschnitte(c).map((o) => ({ kommentar: o.s.id, notiz: o.n.id, start: +(o.a - base).toFixed(3), ende: +(o.b - base).toFixed(3), quelle_ab: +o.ab.toFixed(3), ...(o.id ? { passage: o.id } : {}) }));
+// für den Schnitt: gültige Abschnitte in Sekunden ab Versionsbeginn. Ein Rest, der erst hinter dem Filmende beginnt, ist das verdeckte Ende
+// einer älteren Aufnahme (beim Anhören nie zu hören) → weg
+const voExport = (c, base, dur = Infinity) => voAbschnitte(c).filter((o) => o.a - base < dur - 0.05).map((o) => ({ kommentar: o.s.id, notiz: o.n.id, start: +(o.a - base).toFixed(3), ende: +(o.b - base).toFixed(3), quelle_ab: +o.ab.toFixed(3), ...(o.id ? { passage: o.id } : {}) }));
 
 $('voStopp').onclick = () => voStopp();
 $('voTon').onclick = () => { voMithoeren = !voMithoeren; try { localStorage.setItem('voMithoeren', voMithoeren ? '1' : '0'); } catch { /* egal */ } if (VO) video.muted = !voMithoeren; voTonZeigen(); };

@@ -9,7 +9,7 @@ const GAP = 2;                 // Lücken ohne Aufnahme werden auf max. 2 s gek�
 const LONGPRESS_MS = 380;
 const FINE_PX_PER_FRAME = 14;  // Lupe: so viele Pixel pro Bild
 const MARK_LONGPRESS_MS = 450; // langes Drücken auf einen Clip = In, nochmal = Out
-const APP_VERSION = 'v5.11';
+const APP_VERSION = 'v5.12';
 let PRUEF = new Set(), frZeit = 0; const FREI = new Map();   // FREI: hier gerade freigegeben (Cloudflare-Listen hängen bis ~60 s nach)   // v5.8: Export-IDs der Prüfversionen (Kunden-Freigabe), Zeit der letzten Prüfung
 const VBASE = Date.parse('2000-01-01T00:00:00.000Z') / 1000; // Zeitnullpunkt von Schnittversionen (Uhr zeigt 00:00:00)
 const TRACK_COLORS = ['#4c9aff', '#3dd68c', '#c084fc', '#ff8a4c', '#f472b6', '#22d3ee'];
@@ -892,8 +892,8 @@ video.addEventListener('error', async () => {
 });
 // Wiedergabe von außen pausiert (z. B. iOS-Unterbrechung) → Zustand angleichen statt „hängen“
 video.addEventListener('pause', () => {
-  if (S.playing && !S.switching && !video.ended && !video.seeking) {
-    setTimeout(() => { if (S.playing && video.paused && !S.switching) { log('pause-extern', vstate()); stopPlay(); } }, 400);
+  if (S.playing && !S.switching && !voEnde && !video.ended && !video.seeking) {
+    setTimeout(() => { if (S.playing && video.paused && !S.switching && !voEnde) { log('pause-extern', vstate()); stopPlay(); } }, 400);
   }
 });
 /* v5.9e (Robert 18.12., Log: iPhone bleibt bei jedem Sprung hängen – seeking=true, stalled, Zeit steht): iOS-Safari liest
@@ -1054,7 +1054,7 @@ async function play() {
 }
 function stopPlay() {
   if (!S.playing) { if (VO) voStopp(); return; }
-  S.playing = false; setPlayIcons(false);
+  S.playing = false; voEnde = null; setPlayIcons(false);
   clearInterval(S.playTimer); clearTimeout(S.switchTimer); video.removeEventListener('seeked', resumeAfterSwitch);
   S.switching = false; video.pause(); save();
   voStille(); if (VO) voStopp();
@@ -1073,6 +1073,7 @@ function resumeAfterSwitch() {
 }
 function playTick() {
   if (!S.playing) return;
+  if (voEnde) { voEndeTick(); return; }   // v5.12: Film ist zu Ende, die Stimme läuft noch
   // Wächter: laut App läuft es, aber die Videozeit bewegt sich nicht (egal ob seeking/switching)
   if (video.currentTime !== S.lastCT) { S.lastCT = video.currentTime; S.lastAdvance = performance.now(); }
   else if (performance.now() - S.lastAdvance > 2500) {
@@ -1095,7 +1096,7 @@ function playTick() {
     const atEnd = video.ended || video.currentTime >= c.dur - 0.03;
     if (atEnd || (want && want.id !== c.id)) {
       let t = atEnd ? c.s + c.dur + 0.001 : S.T;
-      if (!shownClip(t)) { const n = nextClipStart(t - 0.002); if (!n) { stopPlay(); requestDraw(); return; } t = n.s + 0.001; }
+      if (!shownClip(t)) { const n = nextClipStart(t - 0.002); if (!n) { if (!voAmEnde()) stopPlay(); requestDraw(); return; } t = n.s + 0.001; }
       S.T = t; S.switching = true; log('wechsel', { nach: (shownClip(t) || {}).id, ...vstate() });
       showFrame(true);
       video.removeEventListener('seeked', resumeAfterSwitch);
@@ -2073,7 +2074,7 @@ function draw() {
       ctx.beginPath(); roundRect(x - 2, G.cy + 4, 18, COM_H - 9, 4); ctx.fill();
       ctx.fillStyle = '#111'; ctx.font = '700 10px sans-serif'; ctx.fillText(s.cut ? '✂' : s.notes.length ? '🎙' : '⚑', x + 1, G.cy + 18);
     }
-    if (VO && S.T > VO.t) voBalken(VO, xOf(VO.t), xOf(S.T), G.cy + 4, COM_H - 9, true, w);
+    if (VO && S.T > VO.t) voBalken(VO, xOf(VO.t), xOf(voEnde ? VO.ende : S.T), G.cy + 4, COM_H - 9, true, w);
     const takes = [...(S.state.takes || [])]; if (CUT.rec) takes.push({ ...CUT.rec, end: S.T, live: true });
     const eff = new Set(effectiveCuts().map((c) => c.take + ':' + c.t));
     takes.forEach((tk, k) => {
@@ -2521,7 +2522,7 @@ async function buildExport() {
   };
   const legacy = meta.kind === 'version'; // „Schnittversion prüfen“: ein Video ohne Manifest
   Object.assign(out, await exportCtx(ps.shortlist, footView(foot, legacy), probleme, legacy ? 'Video' : 'Shortlist'));
-  if (legacy && foot[0]) { out.dauer = foot[0].dur; out.voiceover = voExport(ps.shortlist, foot[0].s0); }
+  if (legacy && foot[0]) { out.dauer = foot[0].dur; out.voiceover = voExport(ps.shortlist, foot[0].s0, foot[0].dur); }
   if (proj.missing) probleme.push(`Footage: ${proj.missing} Dateien fehlen auf diesem Gerät (Auswahl bleibt erhalten)`);
   out.versionen = [];
   for (const v of ps.versions) {
@@ -2531,7 +2532,7 @@ async function buildExport() {
     out.versionen.push({ version_id: v.version_id, export_id: v.export_id, sequenz: v.manifest.sequenz, datei: v.datei, fps: v.manifest.fps,
       timeline_fingerprint: v.manifest.timeline_fingerprint, importiert: new Date(v.imported).toISOString(),
       ereignisse: v.ctx.ereignisse || [], auftraege: BTV.auftraege(v.manifest, v.ctx.ereignisse || []),
-      dauer: v.dur, voiceover: voExport(v.ctx, VBASE), sprechtext: stExport(v.ctx), kommentare: x.selections, takes: x.takes, cuts: x.cuts, bewertungen: shotRatings(v) });
+      dauer: v.dur, voiceover: voExport(v.ctx, VBASE, v.dur), sprechtext: stExport(v.ctx), kommentare: x.selections, takes: x.takes, cuts: x.cuts, bewertungen: shotRatings(v) });
   }
   // Stände zu Versionen, die auf diesem Gerät (noch) nicht importiert sind, unverändert mitgeben – nichts geht verloren
   for (const w of Object.values(ps.wartend || {})) { out.versionen.push(w); probleme.push(`${w.sequenz || w.version_id}: nur Stand, Version auf diesem Gerät nicht importiert`); }
@@ -3339,7 +3340,7 @@ function help() {
     <li><b>Lange auf die Timeline oder aufs Video drücken</b> = IN am Abspielzeiger, nochmal lange drücken = OUT. Beliebig viele Stellen pro Clip; alles außerhalb wird ausgegraut. Lange auf einen gelben Rand drücken = Lupe zum Feinjustieren.</li>
     <li><b>Shortlist | Edit</b> oben: <b>Shortlist</b> = Footage sichten. <b>Edit</b> = eine Schnittversion dieses Drehs ansehen und kommentieren. Mit <b>Edit ▾</b> Versionen wählen oder importieren (im Ordner <i>Versionen</i> Video + gleichnamige .json auswählen). Jede Version hat eigene Kommentare, Cut-Takes, Position und Rückgängig. Die Spur zeigt die Shots der Version: blau = änderbar, schraffiert = gesperrt (kommentierbar). ⏮ ⏭ springen von Shot zu Shot. Rechts: Shot am Abspielzeiger mit <b>★ 1–3</b> oder <b>✕ Muss raus</b> (rot, nur Markierung – es wird nichts entfernt) bewerten, Tasten 1–3 / X.</li>
     <li><b>Schnittversion prüfen</b> (Startseite): ein fertiges Video laden. <b>✂</b> in der Leiste öffnet den Cut-Takt: <b>▶</b> startet die Takt-Aufnahme nach 3-2-1, <b>✂</b> setzt Cuts (ohne Aufnahme: ein einzelner Cut am Abspielzeiger), rotes <b>■</b> stoppt. Jede Aufnahme ist ein Take (gelbe Striche); neuere Takes ersetzen ältere in ihrem Bereich. Take antippen → ✕ löscht. Am PC: B = Aufnahme, C = Cut, V = Stopp.</li>
-    <li><b>● Voice-over</b> (roter Punkt, nur in Schnittversionen): Abspielzeiger dorthin, wo die Stimme beginnen soll, Punkt antippen. Das Video startet 3 s vorher und zählt 3-2-1, dann sprichst du. Punkt oder ■ beendet. Danach anhören, neu aufnehmen oder verschieben. Der Filmton ist beim Sprechen aus, mit Kopfhörern kannst du ihn über <b>🎧</b> einschalten.</li>
+    <li><b>● Voice-over</b> (roter Punkt, nur in Schnittversionen): Abspielzeiger dorthin, wo die Stimme beginnen soll, Punkt antippen. Das Video startet 3 s vorher und zählt 3-2-1, dann sprichst du. Punkt oder ■ beendet. Ist der Film vorher zu Ende, bleibt das letzte Bild stehen und die Aufnahme läuft weiter, bis du sie beendest. Danach anhören, neu aufnehmen oder verschieben. Der Filmton ist beim Sprechen aus, mit Kopfhörern kannst du ihn über <b>🎧</b> einschalten.</li>
     <li><b>▶★ Shortlist abspielen</b>: spielt nur deine In/Out-Stellen nacheinander; oben ★★★ zum Bewerten (Taste 1–3), ⏮ ⏭ = vorige/nächste Stelle, Play/Pause beendet.</li>
     <li><b>💬 Kommentar-Zeile</b> unter den Spuren antippen = Marker am Abspielzeiger + Sprachnotiz startet sofort (🎙 nochmal = Ende). Vorhandenen Kommentar antippen = auswählen. Bereich kommentieren: IN/OUT setzen + Notiz – bei Schnittversionen wird der Bereich dunkler.</li>
     <li>Die Zeile <b>„🎙 Notiz zu …“</b> zeigt immer, wohin die nächste Sprachnotiz geht. Eintrag in der Shortlist oder auf der Timeline antippen = auswählen.</li>
