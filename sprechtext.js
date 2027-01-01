@@ -165,36 +165,99 @@ function stAnhoeren(p) {
 }
 
 /* ----- Teleprompter über dem Bild ----- */
-let stGross = 1, stZu = false, stBild = '';
-try { stGross = +(localStorage.getItem('stGross') ?? 1); stZu = localStorage.getItem('stZu') === '1'; } catch { /* privat */ }
-const stMerken = () => { try { localStorage.setItem('stGross', stGross); localStorage.setItem('stZu', stZu ? '1' : '0'); } catch { /* egal */ } };
-function stPult() {
-  const el = $('stPult'), P = S.proj && S.ver && S.state === S.ver.ctx ? stPassagen() : [];
-  // beim Aufnehmen bleibt die gewählte Passage stehen, bis sie zu Ende ist – auch wenn man etwas länger braucht
-  const i = P.findIndex((p) => S.T < p.b + (VO ? 0.4 : 0)), p = P[i];
-  if (!P.length || (!p && !stZu)) { if (stBild !== '-') { stBild = '-'; el.classList.add('hidden'); } return; }
-  let html;
-  if (stZu) html = '<button data-st="auf" title="Sprechtext zeigen">📝 Text</button>';
-  else {
-    const f = clamp((S.T - p.a) / (p.b - p.a), 0, 1), worte = p.text.split(/(\s+)/), ges = p.text.replace(/\s/g, '').length || 1;
-    let bis = 0;
-    const text = worte.map((w) => { if (!w.trim()) return w.includes('\n') ? '<br>' : ' '; const an = f > 0 && bis / ges < f; bis += w.length; return `<span class="${an ? 'an' : ''}">${esc(w)}</span>`; }).join('');
-    const vor = p.a - S.T, n = P[i + 1], drueber = S.T > p.b || (VO && voEnde);
-    html = `<div class="st-kopf"><b>${p.nr}/${P.length}</b><span>${VO && voEnde ? 'Film zu Ende, sprich ruhig weiter' : vor > 0.05 ? 'in ' + vor.toFixed(1).replace('.', ',') + ' s' : drueber ? 'Zeit ist um' : 'noch ' + (p.b - S.T).toFixed(1).replace('.', ',') + ' s'}</span>
-      <span class="grow"></span><button data-st="aa" title="Schriftgröße">Aa</button><button data-st="zu" title="Ausblenden">–</button></div>
-      <div class="st-jetzt${vor > 0.05 ? ' vor' : ''}${drueber ? ' drueber' : ''}">${text}</div>${n ? `<div class="st-dann">${esc(stZeile(n.text))}</div>` : ''}`;
-  }
-  const bild = stGross + html; if (bild === stBild) return;
-  stBild = bild; el.className = `st-pult g${stGross}${stZu ? ' zu' : ''}`; el.innerHTML = html;
-  const box = el.querySelector('.st-jetzt'), an = box && [...box.querySelectorAll('.an')].pop();   // langer Text: das laufende Wort bleibt im Blick
-  if (an && box.scrollHeight > box.clientHeight) box.scrollTop = Math.max(0, an.offsetTop - box.offsetTop - box.clientHeight / 3);
+// v5.13 (Robert 01.01., Hub-Aufgabe 92): alle Passagen stehen untereinander. Wischen, Ziehen oder Mausrad scrollt von Hand, die gelbe
+// Markierung läuft weiter; „Mitlaufen“ oder ein neuer Start holt den Text zurück. Tempo-Knopf: die Markierung geht schneller oder langsamer
+// durch eine Passage, beginnt sie aber nie vor ihrer Stelle im Film. Auf Aufnahme und Zuordnung hat beides keinen Einfluss.
+const ST_TEMPI = [1, 1.25, 1.5, 1.75, 2, 0.75];
+let stGross = 1, stZu = false, stTempo = 1, stBild = '', stHand = false, stAb = 0, stT = 0, stLief = null, stZiel = -1, stZug = null, stWorte = [];
+try { stGross = +(localStorage.getItem('stGross') ?? 1); stZu = localStorage.getItem('stZu') === '1'; const x = +localStorage.getItem('stTempo'); if (ST_TEMPI.includes(x)) stTempo = x; } catch { /* privat */ }
+const stMerken = () => { try { localStorage.setItem('stGross', stGross); localStorage.setItem('stZu', stZu ? '1' : '0'); localStorage.setItem('stTempo', stTempo); } catch { /* egal */ } };
+const stKomma = (x) => x.toFixed(1).replace('.', ',');
+// Wann läuft die Markierung durch welche Passage? Gerechnet ab der Stelle, an der gestartet wurde
+function stPlan(P) {
+  let frei = -Infinity;
+  return P.map((p) => { if (p.b <= stAb) return { von: p.a, bis: p.b }; const von = Math.max(p.a, frei); frei = von + (p.b - p.a) / stTempo; return { von, bis: frei }; });
 }
-$('stPult').addEventListener('pointerdown', (e) => {   // pointerdown: der Inhalt wird laufend neu gezeichnet, ein „click“ ginge verloren
-  const b = e.target.closest('[data-st]'); if (!b) return;
-  e.preventDefault(); e.stopPropagation();
-  if (b.dataset.st === 'aa') stGross = (stGross + 1) % 3; else stZu = b.dataset.st === 'zu';
-  stMerken(); stPult();
-});
+function stBauen(el, P) {   // nur bei neuem Text, anderer Größe oder Auf-/Zuklappen – sonst ginge beim Scrollen die Stelle verloren
+  el.className = `st-pult g${stGross}${stZu ? ' zu' : ''}`; stZug = null; stZiel = -1; stWorte = [];
+  if (stZu) { el.innerHTML = '<button data-st="auf" title="Sprechtext zeigen">📝 Text</button>'; return; }
+  el.innerHTML = `<div class="st-kopf"><b></b><span class="st-zeit"></span><span class="grow"></span><button data-st="mit" class="hidden" title="Text läuft wieder von selbst mit">Mitlaufen</button><button data-st="tempo" title="Tempo der Markierung"></button><button data-st="aa" title="Schriftgröße">Aa</button><button data-st="zu" title="Ausblenden">–</button></div>
+    <div class="st-rolle">${P.map((p) => `<div class="st-p">${p.text.split(/(\s+)/).map((w) => (!w.trim() ? (w.includes('\n') ? '<br>' : ' ') : `<span>${esc(w)}</span>`)).join('')}</div>`).join('')}</div>`;
+  stWorte = [...el.querySelectorAll('.st-p')].map((d) => { let bis = 0; const w = [...d.children].filter((x) => x.tagName === 'SPAN').map((x) => { const ab = bis; bis += x.textContent.length; return { x, ab }; }); return { d, w, ges: bis || 1 }; });
+}
+function stPult() {
+  const el = $('stPult'), P = S.proj && S.ver && S.state === S.ver.ctx ? stPassagen() : [], lief = VO || S.playing;
+  if (lief && lief !== stLief) stHand = false;   // neuer Start: Text läuft wieder mit
+  if (VO) stAb = VO.t; else if (!S.playing || stLief !== lief || S.T < stT - 0.05 || S.T > stT + 1) stAb = S.T;
+  stLief = lief; stT = S.T;
+  const plan = stPlan(P), letzte = P.length - 1;
+  if (!P.length || (!stZu && !VO && S.T >= Math.max(P[letzte].b, plan[letzte].bis))) { if (stBild !== '-') { stBild = '-'; stHand = false; el.classList.add('hidden'); } return; }
+  const bild = JSON.stringify([stZu, stGross, stZu || P.map((p) => p.text)]);
+  if (bild !== stBild) { stBild = bild; stBauen(el, P); }
+  if (stZu) return;
+  // beim Aufnehmen bleibt die Passage stehen, bis sie zu Ende ist – auch wenn man etwas länger braucht
+  const T = VO && voEnde ? Math.max(S.T, VO.ende) : S.T;   // nach dem Filmende steht S.T, die Stimme läuft weiter
+  let i = P.findIndex((p, k) => p.b > stAb && T < plan[k].bis + (VO ? 0.4 : 0)); if (i < 0) i = letzte;
+  const p = P[i], { von, bis } = plan[i], f = clamp((T - von) / (bis - von), 0, 1), vor = von - T, drueber = T > p.b || !!(VO && voEnde);
+  let wort = null;
+  stWorte.forEach(({ d, w, ges }, k) => {
+    d.className = `st-p${k < i ? ' alt' : k > i ? ' dann' : ' jetzt'}${k === i && drueber ? ' drueber' : ''}`;
+    for (const { x, ab } of w) { const an = k === i && f > 0 && ab / ges < f; x.classList.toggle('an', an); if (an || (k === i && !wort)) wort = x; }
+  });
+  el.querySelector('b').textContent = `${p.nr}/${P.length}`;
+  el.querySelector('.st-zeit').textContent = VO && voEnde ? 'Film zu Ende, sprich ruhig weiter' : vor > 0.05 ? `in ${stKomma(vor)} s` : drueber ? 'Zeit ist um' : `noch ${stKomma(p.b - S.T)} s`;
+  el.querySelector('[data-st=tempo]').textContent = `${String(stTempo).replace('.', ',')}×`;
+  el.querySelector('[data-st=mit]').classList.toggle('hidden', !stHand); el.querySelector('.st-kopf').classList.toggle('hand', stHand);
+  const box = el.querySelector('.st-rolle');
+  if (stHand || !wort || !box.clientHeight) { stZiel = -1; return; }
+  const ziel = Math.round(clamp(wort.offsetTop - box.clientHeight / 4, 0, box.scrollHeight - box.clientHeight));   // laufendes Wort oben, darunter der nächste Satz
+  if (ziel !== stZiel) { box.scrollTo({ top: ziel, behavior: stZiel < 0 ? 'auto' : 'smooth' }); stZiel = ziel; }
+}
+// Von Hand scrollen. Selbst gerechnet statt overflow: auto, weil im Vollbild touch-action: none gilt und ein Tipp aufs Bild die Aufnahme beendet
+function stRollen(dy) { const box = $('stPult').querySelector('.st-rolle'); if (!box) return; stHand = true; box.scrollTo({ top: box.scrollTop + dy, behavior: 'instant' }); }
+function stAuslaufen(z, zuletzt) {   // Schwung nach dem Loslassen
+  requestAnimationFrame((t) => {
+    if (stZug !== z) return; if (!stHand) { stZug = null; return; }
+    const dt = Math.min(50, Math.max(0, t - zuletzt)); stRollen(-z.v * dt); z.v *= Math.exp(-dt / 325);
+    if (Math.abs(z.v) > 0.02) stAuslaufen(z, t); else stZug = null;
+  });
+}
+{
+  const el = $('stPult');
+  el.addEventListener('pointerdown', (e) => {   // alles auf der Tafel bleibt hier: nichts davon stoppt Aufnahme oder Film aus Versehen
+    e.preventDefault(); e.stopPropagation();
+    const b = e.target.closest('[data-st]');
+    if (!b) {
+      const box = el.querySelector('.st-rolle'); if (!box || (stZug && stZug.unten)) return;
+      stZug = { id: e.pointerId, y: e.clientY, y0: e.clientY, t: e.timeStamp, v: 0, rest: 0, unten: true, weit: false, rollte: !!stZug };
+      try { el.setPointerCapture(e.pointerId); } catch { /* egal */ }
+      return;
+    }
+    const k = b.dataset.st;
+    if (k === 'aa') stGross = (stGross + 1) % 3;
+    else if (k === 'tempo') stTempo = ST_TEMPI[(ST_TEMPI.indexOf(stTempo) + 1) % ST_TEMPI.length];
+    else if (k === 'mit') { stHand = false; stZug = null; stZiel = -2; }
+    else { stZu = k === 'zu'; stHand = false; }
+    stMerken(); stPult();
+  });
+  el.addEventListener('pointermove', (e) => {
+    const z = stZug; if (!z || !z.unten || z.id !== e.pointerId) return;
+    e.stopPropagation();
+    if (!z.weit) { if (Math.abs(e.clientY - z.y0) < 6) return; z.weit = true; }
+    const dy = e.clientY - z.y, dt = Math.max(1, e.timeStamp - z.t);
+    z.v = 0.6 * (dy / dt) + 0.4 * z.v; z.y = e.clientY; z.t = e.timeStamp;
+    const ganz = Math.round(z.rest + dy); z.rest += dy - ganz; stRollen(-ganz);
+  });
+  const los = (e) => {
+    const z = stZug; if (!z || !z.unten || z.id !== e.pointerId) return;
+    e.stopPropagation(); z.unten = false;
+    if (z.weit && e.type === 'pointerup' && e.timeStamp - z.t < 80 && Math.abs(z.v) > 0.05) { z.v = clamp(z.v, -3, 3); stAuslaufen(z, performance.now()); return; }
+    stZug = null;
+    if (!z.weit && !z.rollte && e.type === 'pointerup' && !VO) ACT.play();   // Tippen = Play/Pause wie überall im Bild, nur nicht während der Aufnahme
+  };
+  el.addEventListener('pointerup', los); el.addEventListener('pointercancel', los);
+  el.addEventListener('wheel', (e) => { if (stZu) return; e.preventDefault(); e.stopPropagation(); stRollen(e.deltaY * (e.deltaMode === 1 ? 30 : 1)); }, { passive: false });
+}
 setInterval(() => {
   stPult();
   if (S.curPass && !VO && !rec && S.ver) {   // Karte schließen, sobald der Abspielzeiger die Passage verlässt

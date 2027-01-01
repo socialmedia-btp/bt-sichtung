@@ -531,18 +531,22 @@ body.fs .vo-bar { left: calc(10px + var(--safe-l)); top: calc(70px + max(10px, v
 
 /* v5.11 (Robert 30.12.): Sprechtext + Teleprompter */
 .st-pult { position: absolute; left: 50%; top: 12px; transform: translateX(-50%); z-index: 7; width: min(720px, calc(100% - 24px)); padding: 8px 16px 14px; border-radius: 16px;
-  background: rgba(12,12,14,0.78); color: #fff; pointer-events: none; text-align: center; }
+  background: rgba(12,12,14,0.78); color: #fff; text-align: center; touch-action: none; }
 .st-pult.zu { width: auto; padding: 0; background: none; left: auto; right: 12px; transform: none; }
 .st-pult button { pointer-events: auto; touch-action: manipulation; min-width: 44px; min-height: 44px; padding: 4px 10px; border-radius: 12px; background: rgba(255,255,255,0.14); color: #fff; }
 .st-kopf { display: flex; align-items: center; gap: 10px; font-size: 14px; color: #c8c8ce; font-variant-numeric: tabular-nums; }
-.st-jetzt { font-size: 28px; line-height: 1.3; font-weight: 700; margin-top: 4px; }
-.st-pult.g0 .st-jetzt { font-size: 21px; } .st-pult.g2 .st-jetzt { font-size: 38px; }
-.st-jetzt.vor { opacity: .75; } .st-jetzt .an { color: #f2c14e; } .st-jetzt.drueber, .st-jetzt.drueber .an { color: #ff9f0a; }
-.st-dann { margin-top: 8px; font-size: 15px; color: #a8a8b0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.st-kopf .st-zeit { text-align: left; }
+.st-kopf button { flex: none; white-space: nowrap; } .st-kopf [data-st=tempo] { min-width: 62px; } .st-kopf [data-st=mit] { background: #f2c14e; color: #1a1400; font-weight: 600; }
+@media (max-width: 420px) { .st-pult:not(.zu) { padding-left: 10px; padding-right: 10px; } .st-kopf { gap: 5px; } .st-kopf button { padding: 4px 6px; } .st-kopf [data-st=tempo] { min-width: 50px; } .st-kopf.hand .st-zeit { display: none; } }
+/* v5.13: alle Passagen untereinander, von Hand scrollbar (sprechtext.js) */
+.st-rolle { position: relative; overflow: hidden; margin-top: 6px; max-height: min(7.8em, 38vh); font-size: 28px; line-height: 1.3; font-weight: 700; cursor: grab; }
+.st-p + .st-p { margin-top: .45em; } .st-p.alt { color: #8e8e96; } .st-p.dann { color: #c8c8ce; }
+.st-pult.g0 .st-rolle { font-size: 21px; } .st-pult.g2 .st-rolle { font-size: 38px; }
+.st-p .an { color: #f2c14e; } .st-p.drueber, .st-p.drueber .an { color: #ff9f0a; }
 body.fs .st-pult { top: calc(64px + max(10px, var(--safe-t))); }
 /* beim Aufnehmen: Platz für die Aufnahmeleiste links; 3-2-1 bleibt unter dem Text lesbar */
 @media (min-width: 701px) { body.vo-an .st-pult:not(.zu) { width: min(640px, calc(100% - 420px)); min-width: 320px; } }
-@media (max-width: 700px) { .st-jetzt { font-size: 21px; } .st-pult.g0 .st-jetzt { font-size: 17px; } .st-pult.g2 .st-jetzt { font-size: 27px; } .st-dann { display: none; } }
+@media (max-width: 700px) { .st-rolle { font-size: 21px; } .st-pult.g0 .st-rolle { font-size: 17px; } .st-pult.g2 .st-rolle { font-size: 27px; } }
 .st-text { font-size: 17px; line-height: 1.4; white-space: pre-line; margin: 6px 0 10px; }
 .st-item .l1 { white-space: normal; }
 .st-haken { display: flex; gap: 12px; align-items: center; text-align: left; margin: 10px 0; padding: 12px; border: 1px solid var(--line); border-radius: 12px; }
@@ -552,8 +556,7 @@ body.fs .st-pult { top: calc(64px + max(10px, var(--safe-t))); }
   body.vo-an .st-pult:not(.zu) { position: fixed; top: auto; bottom: calc(180px + var(--safe-b)); width: calc(100% - 24px); background: rgba(12,12,14,0.95); z-index: 9; }
   body.vo-an.fs .st-pult:not(.zu) { bottom: calc(250px + var(--safe-b)); }
 }
-.st-jetzt { max-height: 38vh; overflow: hidden; position: relative; }
-@media (orientation: landscape) and (max-height: 500px) { .st-jetzt { max-height: 42vh; } }
+@media (orientation: landscape) and (max-height: 500px) { .st-rolle { max-height: min(7.8em, 42vh); font-size: 21px; } .st-pult.g0 .st-rolle { font-size: 17px; } .st-pult.g2 .st-rolle { font-size: 29px; } }
 .st-warn { color: #ff9f0a; }
 /* Handy quer im Vollbild: beim Aufnehmen Zeitleiste und Knöpfe ausblenden, sonst liegen sie über Text und „Fertig“ */
 @media (orientation: landscape) and (max-height: 500px) {
